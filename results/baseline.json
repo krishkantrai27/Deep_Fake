@@ -1,0 +1,25 @@
+{
+  "accuracy": 0.5,
+  "precision": 0.0,
+  "recall": 0.0,
+  "f1": 0.0,
+  "auc": 0.5,
+  "eer": 0.5,
+  "eer_threshold": 0.4943,
+  "per_manipulation_recall": {
+    "Deepfakes": 0.0
+  },
+  "confusion_matrix": {
+    "tp": 0,
+    "tn": 8,
+    "fp": 0,
+    "fn": 8
+  },
+  "sample_counts": {
+    "total": 16,
+    "real": 8,
+    "fake": 8
+  },
+  "loss": 0.6932,
+  "roc_png": "D:\\DeepFake-main\\results\\baseline_roc.png"
+}

@@ -1,0 +1,25 @@
+compression,dataset,identity_id,label,label_name,license,manipulation,path,source,target_identity_id
+c40,FF++ c40,c40_heldout_id_000,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_000_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_000,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_001_fake.png,FF++_c40_benchmark,c40_heldout_id_001
+c40,FF++ c40,c40_heldout_id_001,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_002_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_001,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_003_fake.png,FF++_c40_benchmark,c40_heldout_id_002
+c40,FF++ c40,c40_heldout_id_002,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_004_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_002,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_005_fake.png,FF++_c40_benchmark,c40_heldout_id_003
+c40,FF++ c40,c40_heldout_id_003,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_006_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_003,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_007_fake.png,FF++_c40_benchmark,c40_heldout_id_004
+c40,FF++ c40,c40_heldout_id_004,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_008_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_004,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_009_fake.png,FF++_c40_benchmark,c40_heldout_id_005
+c40,FF++ c40,c40_heldout_id_005,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_010_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_005,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_011_fake.png,FF++_c40_benchmark,c40_heldout_id_006
+c40,FF++ c40,c40_heldout_id_006,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_012_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_006,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_013_fake.png,FF++_c40_benchmark,c40_heldout_id_007
+c40,FF++ c40,c40_heldout_id_007,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_014_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_007,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_015_fake.png,FF++_c40_benchmark,c40_heldout_id_008
+c40,FF++ c40,c40_heldout_id_008,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_016_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_008,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_017_fake.png,FF++_c40_benchmark,c40_heldout_id_009
+c40,FF++ c40,c40_heldout_id_009,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_018_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_009,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_019_fake.png,FF++_c40_benchmark,c40_heldout_id_010
+c40,FF++ c40,c40_heldout_id_010,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_020_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_010,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_021_fake.png,FF++_c40_benchmark,c40_heldout_id_011
+c40,FF++ c40,c40_heldout_id_011,0,real,research_only,original_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_022_real.png,FF++_c40_benchmark,
+c40,FF++ c40,c40_heldout_id_011,1,fake,research_only,Deepfakes_c40,D:\DeepFake-main\data\cross_dataset\ffpp_c40\c40_sample_023_fake.png,FF++_c40_benchmark,c40_heldout_id_012

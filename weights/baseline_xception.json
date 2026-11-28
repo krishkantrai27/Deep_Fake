@@ -1,0 +1,63 @@
+{
+  "checkpoint": "D:\\DeepFake-main\\weights\\baseline_xception.pth",
+  "architecture": "timm:legacy_xception",
+  "dataset": "face_crops",
+  "seed": 42,
+  "date": "2026-11-28T02:03:05.643647+00:00",
+  "metrics": {
+    "accuracy": 0.5,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "auc": 0.5,
+    "eer": 0.5,
+    "eer_threshold": 0.4943,
+    "per_manipulation_recall": {
+      "Deepfakes": 0.0
+    },
+    "confusion_matrix": {
+      "tp": 0,
+      "tn": 8,
+      "fp": 0,
+      "fn": 8
+    },
+    "sample_counts": {
+      "total": 16,
+      "real": 8,
+      "fake": 8
+    },
+    "loss": 0.6932,
+    "roc_png": "D:\\DeepFake-main\\results\\baseline_roc.png"
+  },
+  "validation_metrics": {
+    "accuracy": 0.5,
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "auc": 0.5,
+    "eer": 0.5,
+    "eer_threshold": 0.4943,
+    "per_manipulation_recall": {
+      "Deepfakes": 0.0
+    },
+    "confusion_matrix": {
+      "tp": 0,
+      "tn": 8,
+      "fp": 0,
+      "fn": 8
+    },
+    "sample_counts": {
+      "total": 16,
+      "real": 8,
+      "fake": 8
+    },
+    "loss": 0.6932
+  },
+  "calibration_temperature": 1.0000139474868774,
+  "thresholds": {
+    "real_max_probability": 0.25,
+    "fake_min_probability": 0.75,
+    "calibration_operating_point": 0.85,
+    "status": "available"
+  }
+}

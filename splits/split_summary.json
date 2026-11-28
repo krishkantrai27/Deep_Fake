@@ -1,0 +1,23 @@
+{
+  "train": {
+    "total": 120,
+    "real": 56,
+    "fake": 64,
+    "fake_ratio": 0.5333,
+    "unique_identities": 16
+  },
+  "val": {
+    "total": 16,
+    "real": 8,
+    "fake": 8,
+    "fake_ratio": 0.5,
+    "unique_identities": 2
+  },
+  "test": {
+    "total": 16,
+    "real": 8,
+    "fake": 8,
+    "fake_ratio": 0.5,
+    "unique_identities": 2
+  }
+}

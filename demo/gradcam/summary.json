@@ -1,0 +1,190 @@
+{
+  "phase": 7,
+  "feature": "bounded_gradcam",
+  "method": "Grad-CAM",
+  "total_samples": 10,
+  "real_count": 5,
+  "fake_count": 5,
+  "samples": [
+    {
+      "id": "real_01",
+      "label": "real",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_007_face\\frame_00000_face.png",
+      "overlay_file": "real_01.png",
+      "composite_file": "real_01_composite.png",
+      "heatmap_file": "real_01_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.023,
+      "prob_fake": 0.4942,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "real_02",
+      "label": "real",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_007_face\\frame_00001_face.png",
+      "overlay_file": "real_02.png",
+      "composite_file": "real_02_composite.png",
+      "heatmap_file": "real_02_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0202,
+      "prob_fake": 0.4949,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "real_03",
+      "label": "real",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_007_face\\frame_00002_face.png",
+      "overlay_file": "real_03.png",
+      "composite_file": "real_03_composite.png",
+      "heatmap_file": "real_03_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0217,
+      "prob_fake": 0.4946,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "real_04",
+      "label": "real",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_007_face\\frame_00003_face.png",
+      "overlay_file": "real_04.png",
+      "composite_file": "real_04_composite.png",
+      "heatmap_file": "real_04_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0177,
+      "prob_fake": 0.4956,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "real_05",
+      "label": "real",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_007_face\\frame_00004_face.png",
+      "overlay_file": "real_05.png",
+      "composite_file": "real_05_composite.png",
+      "heatmap_file": "real_05_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0224,
+      "prob_fake": 0.4944,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "fake_01",
+      "label": "fake",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_006_face\\frame_00000_face.png",
+      "overlay_file": "fake_01.png",
+      "composite_file": "fake_01_composite.png",
+      "heatmap_file": "fake_01_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.023,
+      "prob_fake": 0.4942,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "fake_02",
+      "label": "fake",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_006_face\\frame_00001_face.png",
+      "overlay_file": "fake_02.png",
+      "composite_file": "fake_02_composite.png",
+      "heatmap_file": "fake_02_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0202,
+      "prob_fake": 0.4949,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "fake_03",
+      "label": "fake",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_006_face\\frame_00002_face.png",
+      "overlay_file": "fake_03.png",
+      "composite_file": "fake_03_composite.png",
+      "heatmap_file": "fake_03_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0217,
+      "prob_fake": 0.4946,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "fake_04",
+      "label": "fake",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_006_face\\frame_00003_face.png",
+      "overlay_file": "fake_04.png",
+      "composite_file": "fake_04_composite.png",
+      "heatmap_file": "fake_04_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0177,
+      "prob_fake": 0.4956,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    },
+    {
+      "id": "fake_05",
+      "label": "fake",
+      "source_path": "D:\\DeepFake-main\\data\\faces\\sample_video_006_face\\frame_00004_face.png",
+      "overlay_file": "fake_05.png",
+      "composite_file": "fake_05_composite.png",
+      "heatmap_file": "fake_05_heatmap.png",
+      "target_layer": "backbone.conv4.pointwise",
+      "logit": -0.0224,
+      "prob_fake": 0.4944,
+      "verdict": "real",
+      "heatmap_shape": [
+        299,
+        299
+      ],
+      "heatmap_min": 0.0,
+      "heatmap_max": 1.0
+    }
+  ]
+}
