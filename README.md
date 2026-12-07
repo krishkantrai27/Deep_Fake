@@ -2,7 +2,7 @@
 
 DeepTrace AI is a local web application for organizing media-forensics reviews. It combines a React dashboard with a FastAPI service for evidence intake, file-integrity checks, metadata inspection, descriptive signal measurements, case/report storage, and analyst review.
 
-This repository is a research and workflow prototype, not a production deepfake detector. Most image, video, and audio authenticity classifiers and the proposed multimodal fusion pipeline are not configured. The application intentionally withholds a verdict when it has no supported, configured model. See [Current capabilities and limitations](#current-capabilities-and-limitations) before interpreting results.
+This repository is a research and forensic workflow prototype, not a production deepfake detector. Both still-image and video inference are wired to the proposed 4-channel Xception + 2D-FFT + 2-layer BiLSTM + Temporal Attention model (`weights/hybrid.pth`, when present), while audio authenticity and audio-visual synchronization classifiers remain unconfigured (`verdict withheld` for audio or when no checkpoint is installed). See [Current capabilities and limitations](#current-capabilities-and-limitations) before interpreting results.
 
 ## Contents
 
@@ -27,7 +27,7 @@ This repository is a research and workflow prototype, not a production deepfake 
 - Compare two still images using exact byte hashes, equal-size pixel differences, metadata/face-candidate observations, and separate model assessments where available.
 - Create cases and reports, record analyst review, retrieve stored evidence, export audit events to CSV, and verify a hash-linked audit-event sequence.
 - Preview example images and export a report document from the dashboard.
-- Optionally run a locally available Xception checkpoint for still-image assessment and a bounded Grad-CAM visualization.
+- Run the proposed 4-channel Xception + 2D-FFT + BiLSTM + Temporal Attention model (`weights/hybrid.pth`) on uploaded images (`single_frame`) and videos (`bilstm_temporal_attention_pooling` over up to 16 uniformly sampled MTCNN-aligned `299×299` frames), returning `P(Fake)` and bounded Grad-CAM overlays (`backbone.conv4.pointwise`).
 
 ## Technology
 
@@ -113,7 +113,8 @@ Backend settings can be provided in `.env` or as environment variables:
 | `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins. |
 | `DEEPTRACE_DATABASE_PATH` | `data/deeptrace.sqlite3` | Local SQLite database location. |
 | `MAX_UPLOAD_BYTES` | `524288000` | Maximum size of an individual uploaded file (500 MiB). |
-| `XCEPTION_CHECKPOINT` | `weights/xception_deepfake.pth` | Optional local image-model checkpoint. |
+| `PROPOSED_CHECKPOINT` | `weights/hybrid.pth` | Trained proposed 4-channel Xception + BiLSTM + Attention checkpoint. |
+| `XCEPTION_CHECKPOINT` | `weights/hybrid.pth` | Default model checkpoint path used by the FastAPI inference service. |
 
 The frontend API URL defaults to `http://localhost:8000`. To point it elsewhere, set `VITE_API_BASE` when starting/building Vite, for example `VITE_API_BASE=http://127.0.0.1:8000` in the frontend environment.
 
@@ -182,9 +183,22 @@ For an academic line-by-line audit detailing every discrepancy between original 
 
 ## Current capabilities and limitations
 
-Implemented review steps must not be mistaken for a validated deepfake verdict. File hashes identify bytes; metadata, compression observations, image differences, and heatmaps do not independently prove provenance or manipulation. The authentication routes return demo responses and are not an identity or access-control system. Treat uploaded media as sensitive and run this prototype only in a trusted environment.
+Implemented review steps must not be mistaken for a validated forensic verdict. File hashes identify bytes; metadata, compression observations, image differences, and Grad-CAM heatmaps do not independently prove provenance or manipulation. The authentication routes return demo responses and are not an identity or access-control system. Treat uploaded media as sensitive and run this prototype only in a trusted environment.
 
-The application is not a substitute for validated forensic tools, source verification, chain-of-custody procedures, or a qualified analyst. Its local SQLite audit chain is tamper-evident, not immutable, remotely anchored, or digitally signed. Further implementation-specific constraints are described below.
+### What Is Configured Today
+- **Image & Video Detection (`app/services/proposed_detector.py`, `app/services/forensics.py`):** Defaults to `weights/hybrid.pth` (`HybridBiLSTMAttention`, 4-channel RGB + 2D-FFT `legacy_xception` + 2-layer BiLSTM + `TemporalAttentionPool`), replacing the public FFHQ/StyleGAN checkpoint path (`weights/xception_deepfake.pth`).
+  - **Images:** Uniform MTCNN 5-landmark similarity alignment (`299×299`, center-crop fallback if no face is detected) + 2D-FFT spectral map (`T=1`, `aggregation_method="single_frame"`), returning calibrated/thresholded `P(Fake)` and a Grad-CAM overlay from `backbone.conv4.pointwise`.
+  - **Videos:** Uniform sampling of up to `T=16` frames (`sample_uniform_frames`), MTCNN alignment + 2D-FFT extraction per frame, and sequence-level `P(Fake)` computed directly via **`bilstm_temporal_attention_pooling`** (learned additive attention over BiLSTM hidden states, rather than naive arithmetic averaging of frame probabilities), alongside Grad-CAM overlays for the top-attention frames. If a legacy still-image checkpoint is explicitly configured instead of `hybrid.pth`, video-level decisions remain withheld (`frame_estimates_only`).
+- **Explainability (`explainability/gradcam.py`):** Custom forward-hook Grad-CAM targeting `backbone.conv4.pointwise` on `HybridModel`, verified by saliency sanity checks (weight randomization alters generated maps).
+- **Training, Baselines & Evaluation (`datasets/`, `models/`, `training/`):**
+  - Identity-disjoint `80:10:10` group-manifest splitting and `T=16` MTCNN + FFT disk caching for FF++ c23 (all 4 manipulations + originals) and Celeb-DF v2 (`datasets/pipelines.py`).
+  - Six implemented detectors (`vgg16`, `resnet50`, `xception`, `xception_fft`, `efficientnet_b4_fft`, `hybrid`), 3-seed controlled ablations (`training/ablation.py`), FF++ c23 → FF++ c40 / Celeb-DF v2 / DFDC generalization evaluation with 95% bootstrap AUC CIs (`training/generalization.py`), and JPEG/blur robustness curves (`training/robustness.py`).
+- **Forensic Intake, Comparison & Audit Trail:** SHA-256 evidence fingerprinting, file-signature verification, EXIF/metadata review, pairwise image comparison (`/api/compare-images`), analyst review recording, and hash-linked SQLite audit chain export (`/api/reports/audit.csv`).
+
+### What Is Not Configured / Current Data Constraints
+- **Bundled Checkpoint Scope:** Real FaceForensics++ c23, Celeb-DF v2, and DFDC media files are not distributed in this repository. The workspace `weights/hybrid.pth` artifact currently on disk was produced during smoke runs on synthetic face-crop fixtures (`AUC = 0.5000` in `results/hybrid.json`) and must not be interpreted as a production deepfake detector until retrained on real datasets via `python -m datasets.pipelines` and `python -m training.train_baselines --pretrained`.
+- **Unconfigured Modalities:** Audio synthetic-voice classification, speaker embeddings, and audio-visual lip-synchronization (`audio/`, `av_sync/`) remain unconfigured (`status: "not_configured"`, verdicts withheld).
+- **Legacy Security / Workers:** Production auth, multi-user isolation, and Celery background workers (`tasks/`) are scaffold/demo only; local SQLite audit chains are tamper-evident rather than digitally signed or remotely anchored.
 
 ## Project layout
 

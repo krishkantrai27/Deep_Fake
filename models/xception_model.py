@@ -21,6 +21,7 @@ from app.services.xception_detector import (
     XceptionModelError,
     validate_checkpoint_contract,
 )
+from models.conv_utils import widen_conv_to_4channels
 
 
 def create_model(pretrained: bool = False, num_classes: int = 1) -> nn.Module:
@@ -54,34 +55,9 @@ def create_baseline_model(pretrained: bool = False) -> BaselineSpatialCNN:
 
 
 def create_4channel_model(pretrained: bool = False, num_classes: int = 1) -> nn.Module:
-    """Build a 4-channel Xception model for RGB + FFT frequency fusion.
-
-    Copies pretrained conv1 weights to RGB (channels 0:3) and sets the
-    4th channel weight to the mean of the RGB weights.
-    """
+    """Build a 4-channel Xception model for RGB + FFT frequency fusion."""
     model = create_model(pretrained=pretrained, num_classes=num_classes)
-    old_conv1 = model.conv1
-
-    new_conv1 = nn.Conv2d(
-        in_channels=4,
-        out_channels=old_conv1.out_channels,
-        kernel_size=old_conv1.kernel_size,
-        stride=old_conv1.stride,
-        padding=old_conv1.padding,
-        dilation=old_conv1.dilation,
-        groups=old_conv1.groups,
-        bias=old_conv1.bias is not None,
-    )
-
-    with torch.no_grad():
-        rgb_weights = old_conv1.weight.clone()
-        mean_weights = rgb_weights.mean(dim=1, keepdim=True)
-        new_conv1.weight[:, :3, :, :] = rgb_weights
-        new_conv1.weight[:, 3:4, :, :] = mean_weights
-        if old_conv1.bias is not None and new_conv1.bias is not None:
-            new_conv1.bias.copy_(old_conv1.bias)
-
-    model.conv1 = new_conv1
+    model.conv1 = widen_conv_to_4channels(model.conv1)
     return model
 
 

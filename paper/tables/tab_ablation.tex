@@ -1,0 +1,16 @@
+\begin{table}[t]
+\caption{Logged In-Domain Baseline, FFT Ablation, and Hybrid Results}
+\label{tab:ablation}
+\centering
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Model} & \textbf{Train} & \textbf{Val} & \textbf{Test} & \textbf{Test} & \textbf{$\Delta$ Train} \\
+ & \textbf{Loss} & \textbf{Loss} & \textbf{Loss} & \textbf{AUC} & \textbf{Loss} \\
+\midrule
+Baseline Xception (RGB, \texttt{baseline.json}) & -- & -- & 0.6932 & 0.5000 & -- \\
+RGB Baseline (\texttt{ablation\_fft.json}) & 0.6862 & 0.6490 & 0.6490 & 0.5000 & Ref \\
+RGB + 2D-FFT (\texttt{ablation\_fft.json}) & 0.6725 & 0.6488 & 0.6488 & 0.5000 & -0.0137 \\
+Hybrid Bi-LSTM + Attn (\texttt{hybrid.json}) & 0.6521 & 0.6481 & -- & 0.5000 & -0.0341 \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -21,10 +21,11 @@ logger = logging.getLogger(__name__)
 
 # Preferred checkpoint search order
 PREFERRED_CHECKPOINTS = [
-    "baseline_xception.pth",
-    "fft_fusion_xception.pth",
     "hybrid.pth",
-    "xception_deepfake.pth",
+    "xception_fft.pth",
+    "fft_fusion_xception.pth",
+    "xception.pth",
+    "baseline_xception.pth",
 ]
 
 

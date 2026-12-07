@@ -310,23 +310,6 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
     video_analysis = None
     audio_analysis = None
     video_detector = None
-    if media_type == "image" and not metadata.get("is_animated", False):
-        face_review = inspect_face_candidates(file_path)
-        frequency_analysis = analyze_image_frequency(file_path)
-        noise_analysis = analyze_image_noise(file_path)
-    elif media_type == "video":
-        video_checkpoint = XCEPTION_CHECKPOINT
-        if not video_checkpoint.is_file():
-            for candidate_name in ("baseline_xception.pth", "fft_fusion_xception.pth"):
-                cand = video_checkpoint.parent / candidate_name
-                if cand.is_file():
-                    video_checkpoint = cand
-                    break
-        video_detector = get_xception_detector(video_checkpoint)
-        video_analysis = analyze_video(file_path, metadata, video_detector)
-    elif media_type == "audio":
-        audio_analysis = metadata
-
     decision = "Insufficient evidence"
     decision_basis = "No trained image, video, audio, frequency, or multimodal classifier is configured."
     model_status = "not_configured"
@@ -334,10 +317,62 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
     xception_result = None
     active_sidecar = None
     active_model_id = None
+    fallback_candidates = (
+        "hybrid.pth",
+        "xception_fft.pth",
+        "fft_fusion_xception.pth",
+        "xception.pth",
+        "baseline_xception.pth",
+    )
+
+    if media_type == "image" and not metadata.get("is_animated", False):
+        face_review = inspect_face_candidates(file_path)
+        frequency_analysis = analyze_image_frequency(file_path)
+        noise_analysis = analyze_image_noise(file_path)
+    elif media_type == "video":
+        video_checkpoint = XCEPTION_CHECKPOINT
+        if not video_checkpoint.is_file():
+            for candidate_name in fallback_candidates:
+                cand = video_checkpoint.parent / candidate_name
+                if cand.is_file():
+                    video_checkpoint = cand
+                    break
+        video_detector = get_xception_detector(video_checkpoint)
+        if video_detector is not None and hasattr(video_detector, "predict_video"):
+            video_analysis = analyze_video(file_path, metadata, None)
+            xception_result = video_detector.predict_video(file_path)
+            decision = xception_result["verdict"]
+            model_status = xception_result["status"]
+            from inference.model_loader import load_sidecar
+
+            active_sidecar = load_sidecar(video_checkpoint)
+            if active_sidecar:
+                active_model_id = (
+                    active_sidecar.get("model_id")
+                    or active_sidecar.get("model_name")
+                    or Path(video_checkpoint).stem
+                )
+            else:
+                active_model_id = Path(video_checkpoint).stem
+            if video_analysis is not None:
+                video_analysis["model_video_analysis"] = {
+                    "status": xception_result["status"],
+                    "architecture": xception_result["model"]["architecture"],
+                    "aggregation_method": xception_result.get("aggregation_method"),
+                    "frames_used": xception_result.get("frames_used", 0),
+                    "deepfake_probability": xception_result.get("deepfake_probability"),
+                    "attention_weights": xception_result.get("attention_weights", []),
+                    "top_frames": xception_result.get("top_frames", []),
+                }
+        else:
+            video_analysis = analyze_video(file_path, metadata, video_detector)
+    elif media_type == "audio":
+        audio_analysis = metadata
+
     if media_type == "image" and not is_animated_image and not synthetic_demo:
         checkpoint_path = XCEPTION_CHECKPOINT
         if not checkpoint_path.is_file():
-            for candidate_name in ("baseline_xception.pth", "fft_fusion_xception.pth"):
+            for candidate_name in fallback_candidates:
                 cand = checkpoint_path.parent / candidate_name
                 if cand.is_file():
                     checkpoint_path = cand
@@ -350,7 +385,11 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
             from inference.model_loader import load_sidecar
             active_sidecar = load_sidecar(checkpoint_path)
             if active_sidecar:
-                active_model_id = active_sidecar.get("model_id") or active_sidecar.get("architecture") or Path(checkpoint_path).stem
+                active_model_id = (
+                    active_sidecar.get("model_id")
+                    or active_sidecar.get("model_name")
+                    or Path(checkpoint_path).stem
+                )
             elif checkpoint_path:
                 active_model_id = Path(checkpoint_path).stem
     if is_animated_image:
@@ -417,12 +456,16 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
         {
             "name": "Temporal analysis",
             "status": (
-                "measured_descriptive" if video_analysis and video_analysis["frames"]
+                "analyzed"
+                if xception_result and xception_result.get("aggregation_method") == "bilstm_temporal_attention_pooling"
+                else "measured_descriptive" if video_analysis and video_analysis["frames"]
                 else "not_configured" if media_type == "video" or is_animated_image
                 else "not_applicable"
             ),
             "interpretation": (
-                video_analysis["interpretation"]
+                f"Temporal BiLSTM + learned attention pooling evaluated {xception_result.get('frames_used', 0)} aligned frames (aggregation_method=bilstm_temporal_attention_pooling)."
+                if xception_result and xception_result.get("aggregation_method") == "bilstm_temporal_attention_pooling"
+                else video_analysis["interpretation"]
                 if video_analysis
                 else "No validated temporal manipulation detector is configured for this video or animated image."
                 if media_type == "video" or is_animated_image
@@ -518,10 +561,13 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
         ]
         explanation.extend(item["interpretation"] for item in metadata_findings)
 
-    if xception_result is not None:
+    if xception_result is not None and xception_result.get("deepfake_probability") is not None:
         deepfake_probability = xception_result["deepfake_probability"]
         authenticity_probability = xception_result["authenticity_probability"]
         is_uncalibrated = xception_result["status"] == "uncalibrated_prediction"
+        is_temporal_video = (
+            xception_result.get("aggregation_method") == "bilstm_temporal_attention_pooling"
+        )
         if xception_result["status"] == "conformal_abstention":
             decision_basis = (
                 "The locally calibrated Xception model abstained because its class-conditional "
@@ -546,11 +592,18 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
                 "is model decision support, not proof of authenticity; inspect calibration, thresholds, "
                 "face-crop details and domain-shift limitations."
             )
-        face_review = xception_result["face_review"]
+        face_review = xception_result.get("face_review") or face_review or {
+            "detector": "MTCNN",
+            "status": "no_face_detected",
+            "detected_face_count": 0,
+            "selected_crop": "center_crop_fallback",
+            "alignment": "not_performed",
+        }
+        face_detector_name = face_review.get("detector", "Haar-cascade")
         face_description = (
-            f"{face_review['detected_face_count']} Haar-cascade face candidate(s); "
-            f"{face_review['selected_crop'].replace('_', ' ')}; "
-            f"alignment {face_review['alignment'].replace('_', ' ')}"
+            f"{face_review.get('detected_face_count', 0)} {face_detector_name} face candidate(s); "
+            f"{str(face_review.get('selected_crop', 'unknown')).replace('_', ' ')}; "
+            f"alignment {str(face_review.get('alignment', 'unknown')).replace('_', ' ')}"
         )
         evidence_assessment[0] = {
             "name": "Spatial / face analysis",
@@ -600,17 +653,23 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
             f"the calibrated operating region returned “{decision.lower()}”."
         )
         summary = (
-            f"{probability_summary} The estimate applies to this static image and this checkpoint's "
+            f"{probability_summary} The estimate applies to this "
+            + ("video sequence" if is_temporal_video else "static image")
+            + " and this checkpoint's "
             + (
                 "training distribution. It is not proof, and performance may change for other "
                 if is_uncalibrated
                 else "training and calibration distributions. It is not proof, and performance may change for other "
             )
-            +
-            "sources, demographics, compression levels or manipulation methods."
+            + "sources, demographics, compression levels or manipulation methods."
         )
         explanation = [
-            "A trained Xception image classifier was run on this static image; video, audio, frequency and temporal models were not run.",
+            (
+                f"Trained 4-channel Xception + BiLSTM + Temporal Attention ran on {xception_result.get('frames_used', 0)} "
+                "uniformly sampled aligned frames (aggregation_method=bilstm_temporal_attention_pooling)."
+                if is_temporal_video
+                else "A trained Xception image classifier was run on this static image; video, audio, frequency and temporal models were not run."
+            ),
             (
                 f"Uncalibrated deepfake softmax score: {deepfake_probability:.6f}; "
                 f"authenticity softmax score: {authenticity_probability:.6f}."
@@ -902,14 +961,20 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
 
     prob_fake = xception_result["deepfake_probability"] if xception_result else None
 
-    # Calculate frames_used
-    frames_used = 1 if media_type == "image" else (
-        video_analysis.get("sampled_frame_count", 0) if video_analysis else 0
+    frames_used = (
+        int(xception_result.get("frames_used", 1))
+        if xception_result and xception_result.get("frames_used") is not None
+        else (
+            1
+            if media_type == "image"
+            else (video_analysis.get("sampled_frame_count", 0) if video_analysis else 0)
+        )
     )
 
-    # Gather heatmap URLs / data URLs
     heatmap_urls: List[str] = []
-    if explainability and explainability.get("overlay_data_url"):
+    if xception_result and xception_result.get("heatmap_urls"):
+        heatmap_urls.extend(xception_result["heatmap_urls"])
+    elif explainability and explainability.get("overlay_data_url"):
         heatmap_urls.append(explainability["overlay_data_url"])
     if video_analysis and video_analysis.get("frames"):
         for vf in video_analysis["frames"]:
@@ -929,6 +994,7 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
         "frames_used": frames_used,
         "heatmap_urls": heatmap_urls,
         "model_id": active_model_id,
+        "aggregation_method": xception_result.get("aggregation_method") if xception_result else None,
         "decision_status": model_status,
         "decision_basis": decision_basis,
         "evidence_context": {
@@ -1134,8 +1200,13 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
             "event_type": "video_frames_reviewed",
             "timestamp": base_time,
             "message": (
-                f"Decoded {video_analysis['sampled_frame_count']} bounded, evenly spaced preview keyframes; "
-                "no temporal manipulation classifier was run."
+                f"Evaluated {xception_result.get('frames_used', 0)} aligned frames using "
+                f"{xception_result.get('aggregation_method')}."
+                if xception_result and xception_result.get("aggregation_method") == "bilstm_temporal_attention_pooling"
+                else (
+                    f"Decoded {video_analysis['sampled_frame_count']} bounded, evenly spaced preview keyframes; "
+                    "no temporal manipulation classifier was run."
+                )
             ),
         })
     if audio_analysis and audio_analysis.get("measurements"):

@@ -1,8 +1,4 @@
-"""Image augmentation pipeline for deepfake spatial CNN training.
-
-Includes horizontal flip, Gaussian blur, random JPEG compression (QF 60-95),
-and brightness/contrast adjustments per Phase 4 requirements.
-"""
+"""Image augmentation pipeline for deepfake spatial and temporal training."""
 
 from __future__ import annotations
 
@@ -11,7 +7,6 @@ import random
 from typing import Any
 
 from PIL import Image
-import torch
 import torchvision.transforms as transforms
 
 from app.services.xception_detector import (
@@ -40,8 +35,8 @@ class RandomJpegCompression:
             return compressed.convert("RGB")
 
 
-def get_train_transforms(image_size: int = IMAGE_SIZE) -> Any:
-    """Build training transform pipeline: flip, blur, JPEG (60-95), brightness/contrast."""
+def get_train_pil_transforms(image_size: int = IMAGE_SIZE) -> Any:
+    """Build PIL-stage training augmentations applied prior to FFT extraction and tensor normalization."""
     return transforms.Compose([
         transforms.Resize((image_size, image_size)),
         transforms.RandomHorizontalFlip(p=0.5),
@@ -51,22 +46,51 @@ def get_train_transforms(image_size: int = IMAGE_SIZE) -> Any:
             p=0.3,
         ),
         RandomJpegCompression(quality_min=60, quality_max=95, p=0.5),
+    ])
+
+
+def get_val_pil_transforms(image_size: int = IMAGE_SIZE) -> Any:
+    """Build deterministic PIL-stage resize transform."""
+    return transforms.Resize((image_size, image_size))
+
+
+def get_tensor_transforms() -> Any:
+    """Convert PIL image to ImageNet-normalized tensor."""
+    return transforms.Compose([
         transforms.ToTensor(),
         transforms.Normalize(mean=NORMALIZATION_MEAN, std=NORMALIZATION_STD),
+    ])
+
+
+def get_train_transforms(image_size: int = IMAGE_SIZE) -> Any:
+    """Build training transform pipeline: flip, blur, JPEG (60-95), brightness/contrast."""
+    return transforms.Compose([
+        get_train_pil_transforms(image_size=image_size),
+        get_tensor_transforms(),
     ])
 
 
 def get_val_transforms(image_size: int = IMAGE_SIZE) -> Any:
     """Build evaluation transform pipeline: resize, ToTensor, normalization."""
     return transforms.Compose([
-        transforms.Resize((image_size, image_size)),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=NORMALIZATION_MEAN, std=NORMALIZATION_STD),
+        get_val_pil_transforms(image_size=image_size),
+        get_tensor_transforms(),
     ])
 
 
 __all__ = [
     "RandomJpegCompression",
+    "get_pil_transforms",
+    "get_tensor_transforms",
+    "get_train_pil_transforms",
     "get_train_transforms",
+    "get_val_pil_transforms",
     "get_val_transforms",
 ]
+
+
+def get_pil_transforms(training: bool, image_size: int = IMAGE_SIZE) -> Any:
+    """Return PIL-stage transform for training or evaluation."""
+    if training:
+        return get_train_pil_transforms(image_size=image_size)
+    return get_val_pil_transforms(image_size=image_size)

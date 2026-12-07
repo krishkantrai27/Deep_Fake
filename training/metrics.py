@@ -7,6 +7,8 @@ and per-manipulation recall, generating results/baseline.json and ROC curve PNG.
 from __future__ import annotations
 
 from collections import defaultdict
+import csv
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -153,13 +155,87 @@ def calculate_average_precision(
     return average_precision
 
 
+def calculate_ece(
+    probabilities: Sequence[float],
+    labels: Sequence[int],
+    n_bins: int = 10,
+) -> float:
+    """Calculate Expected Calibration Error across equal-width probability bins."""
+    if len(probabilities) != len(labels) or not probabilities:
+        return 0.0
+
+    total_samples = len(probabilities)
+    ece = 0.0
+    for bin_idx in range(n_bins):
+        lower = bin_idx / n_bins
+        upper = (bin_idx + 1) / n_bins
+        bin_members = [
+            (p, y)
+            for p, y in zip(probabilities, labels)
+            if (lower <= p < upper) or (bin_idx == n_bins - 1 and p == 1.0)
+        ]
+        if not bin_members:
+            continue
+        bin_size = len(bin_members)
+        mean_prob = sum(p for p, _ in bin_members) / bin_size
+        acc = sum(y for _, y in bin_members) / bin_size
+        ece += (bin_size / total_samples) * abs(mean_prob - acc)
+    return float(round(ece, 4))
+
+
+def bootstrap_auc_ci(
+    probabilities: Sequence[float],
+    labels: Sequence[int],
+    *,
+    n_bootstrap: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 42,
+) -> tuple[float, float, float]:
+    """Compute point AUC and stratified bootstrap confidence interval (auc, ci_low, ci_high)."""
+    if len(probabilities) != len(labels) or not probabilities:
+        raise ValueError("Bootstrap AUC CI requires equally sized, non-empty sequences")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must lie strictly in (0, 1)")
+    if n_bootstrap < 10:
+        raise ValueError("n_bootstrap must be at least 10")
+
+    pos_probs = np.asarray(
+        [float(p) for p, y in zip(probabilities, labels) if int(y) == 1],
+        dtype=np.float64,
+    )
+    neg_probs = np.asarray(
+        [float(p) for p, y in zip(probabilities, labels) if int(y) == 0],
+        dtype=np.float64,
+    )
+    if len(pos_probs) == 0 or len(neg_probs) == 0:
+        return 0.5, 0.5, 0.5
+
+    point_auc = calculate_auc(probabilities, labels)
+    rng = np.random.default_rng(seed)
+    n_pos = len(pos_probs)
+    n_neg = len(neg_probs)
+    boot_labels = [1] * n_pos + [0] * n_neg
+    boot_aucs: list[float] = []
+
+    for _ in range(n_bootstrap):
+        pos_sample = pos_probs[rng.integers(0, n_pos, size=n_pos)]
+        neg_sample = neg_probs[rng.integers(0, n_neg, size=n_neg)]
+        boot_scores = pos_sample.tolist() + neg_sample.tolist()
+        boot_aucs.append(calculate_auc(boot_scores, boot_labels))
+
+    alpha = 1.0 - confidence
+    ci_low = float(np.percentile(boot_aucs, 100.0 * (alpha / 2.0)))
+    ci_high = float(np.percentile(boot_aucs, 100.0 * (1.0 - alpha / 2.0)))
+    return float(round(point_auc, 4)), float(round(ci_low, 4)), float(round(ci_high, 4))
+
+
 def compute_all_metrics(
     probabilities: Sequence[float],
     labels: Sequence[int],
     manipulations: Sequence[str] | None = None,
     threshold: float = 0.5,
 ) -> dict[str, Any]:
-    """Compute complete evaluation metrics: acc, precision, recall, F1, AUC, EER, and per-manipulation recall."""
+    """Compute accuracy, precision, recall, F1, AUC, EER, ECE, confusion matrix, and per-manipulation recall."""
     if len(probabilities) != len(labels) or not probabilities:
         raise ValueError("Metrics require non-empty sequences of equal length")
 
@@ -184,13 +260,14 @@ def compute_all_metrics(
         eer_score = 0.5
         eer_threshold = 0.5
 
-    # Per-manipulation recall for positive (fake) samples
+    ece_score = calculate_ece(probabilities, labels, n_bins=10)
+
     per_manipulation_recall: dict[str, float] = {}
     if manipulations is not None and len(manipulations) == len(labels):
         manip_totals: dict[str, int] = defaultdict(int)
         manip_correct: dict[str, int] = defaultdict(int)
         for p, y, manip in zip(predictions, labels, manipulations):
-            if y == 1:  # Only for manipulated/fake class
+            if y == 1:
                 manip_totals[manip] += 1
                 if p == 1:
                     manip_correct[manip] += 1
@@ -207,6 +284,7 @@ def compute_all_metrics(
         "auc": round(auc_score, 4),
         "eer": round(eer_score, 4),
         "eer_threshold": round(eer_threshold, 4),
+        "ece": ece_score,
         "per_manipulation_recall": per_manipulation_recall,
         "confusion_matrix": {"tp": tp, "tn": tn, "fp": fp, "fn": fn},
         "sample_counts": {
@@ -215,6 +293,91 @@ def compute_all_metrics(
             "fake": sum(1 for y in labels if y == 1),
         },
     }
+
+
+def aggregate_frame_predictions_by_video(
+    video_ids: Sequence[str],
+    frame_ids: Sequence[str],
+    probabilities: Sequence[float],
+    labels: Sequence[int],
+    manipulations: Sequence[str] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Aggregate frame-level scores by mean per video_id and compute video-level metrics."""
+    if not (len(video_ids) == len(frame_ids) == len(probabilities) == len(labels)):
+        raise ValueError("Video aggregation inputs must have equal length")
+    if not probabilities:
+        return [], {}
+
+    grouped_scores: dict[str, list[float]] = defaultdict(list)
+    grouped_frames: dict[str, list[str]] = defaultdict(list)
+    grouped_labels: dict[str, int] = {}
+    grouped_manips: dict[str, str] = {}
+
+    for idx, (vid, fid, prob, lbl) in enumerate(zip(video_ids, frame_ids, probabilities, labels)):
+        if vid in grouped_labels and grouped_labels[vid] != int(lbl):
+            raise ValueError(f"Inconsistent ground-truth labels within video_id={vid!r}")
+        grouped_labels[vid] = int(lbl)
+        grouped_scores[vid].append(float(prob))
+        grouped_frames[vid].append(str(fid))
+        if manipulations is not None and idx < len(manipulations):
+            grouped_manips[vid] = str(manipulations[idx])
+
+    prediction_rows: list[dict[str, Any]] = []
+    video_scores: list[float] = []
+    video_labels: list[int] = []
+    video_manips: list[str] = []
+
+    for vid in sorted(grouped_scores):
+        scores = grouped_scores[vid]
+        mean_score = sum(scores) / len(scores)
+        lbl = grouped_labels[vid]
+        prediction_rows.append({
+            "video_id": vid,
+            "frame_ids": ";".join(grouped_frames[vid]),
+            "label": lbl,
+            "score": round(mean_score, 6),
+        })
+        video_scores.append(mean_score)
+        video_labels.append(lbl)
+        if grouped_manips:
+            video_manips.append(grouped_manips.get(vid, "unknown"))
+
+    video_metrics = compute_all_metrics(
+        video_scores,
+        video_labels,
+        manipulations=video_manips if video_manips else None,
+    )
+    return prediction_rows, video_metrics
+
+
+def save_raw_predictions_csv(
+    prediction_rows: Sequence[Mapping[str, Any]],
+    output_csv_path: str | Path,
+) -> Path:
+    """Save raw per-video prediction rows (video_id, frame_ids, label, score) to CSV."""
+    csv_path = Path(output_csv_path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = ["video_id", "frame_ids", "label", "score"]
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in prediction_rows:
+            writer.writerow({
+                "video_id": row["video_id"],
+                "frame_ids": row["frame_ids"],
+                "label": row["label"],
+                "score": row["score"],
+            })
+    return csv_path
+
+
+def sha256_file(path: str | Path) -> str:
+    """Compute hex SHA-256 digest for a file."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def plot_roc_curve(
@@ -523,15 +686,20 @@ def select_operating_thresholds(
 
 
 __all__ = [
+    "aggregate_frame_predictions_by_video",
+    "bootstrap_auc_ci",
     "calculate_auc",
     "calculate_average_precision",
     "calculate_class_conditional_conformal_thresholds",
+    "calculate_ece",
     "calculate_eer",
     "calculate_roc_curve",
     "compute_all_metrics",
     "plot_roc_curve",
     "save_baseline_results",
+    "save_raw_predictions_csv",
     "select_operating_thresholds",
+    "sha256_file",
     "_classification_metrics",
     "_operating_point_metrics",
 ]

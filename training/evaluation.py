@@ -1,21 +1,32 @@
-"""Model evaluation logic for baseline frame-level deepfake detection.
-
-Computes loss, probabilities, ROC curve, and comprehensive classification metrics.
-"""
+"""Model evaluation logic for frame-level and sequence-level deepfake detection."""
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from pathlib import Path
+from typing import Any
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from training.metrics import (
-    calculate_auc,
-    calculate_eer,
+    aggregate_frame_predictions_by_video,
     calculate_roc_curve,
     compute_all_metrics,
 )
+
+
+def _extract_meta_column(
+    metadata: Any,
+    key: str,
+    batch_size: int,
+    fallback: str,
+) -> list[str]:
+    if isinstance(metadata, dict) and key in metadata:
+        vals = metadata[key]
+        if isinstance(vals, (list, tuple)):
+            return [str(v) for v in vals]
+        return [str(vals)] * batch_size
+    return [fallback] * batch_size
 
 
 def evaluate_baseline(
@@ -25,7 +36,7 @@ def evaluate_baseline(
     criterion: nn.Module | None = None,
     compute_roc: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate deepfake model over a DataLoader and compute full metrics."""
+    """Evaluate a frame-level or temporal model and compute frame- and video-level metrics."""
     model.eval()
     if criterion is None:
         criterion = nn.BCEWithLogitsLoss()
@@ -36,14 +47,17 @@ def evaluate_baseline(
     all_probabilities: list[float] = []
     all_labels: list[int] = []
     all_manipulations: list[str] = []
+    all_video_ids: list[str] = []
+    all_frame_ids: list[str] = []
 
     with torch.inference_mode():
-        for batch in dataloader:
+        for batch_idx, batch in enumerate(dataloader):
             images, targets, metadata = batch
             images = images.to(device)
             targets = targets.to(device)
 
-            logits = model(images)
+            output = model(images)
+            logits = output[0] if isinstance(output, tuple) else output
             if logits.dim() > 1 and logits.size(-1) == 1:
                 logits = logits.squeeze(-1)
             if targets.dim() > 1 and targets.size(-1) == 1:
@@ -60,14 +74,15 @@ def evaluate_baseline(
             all_probabilities.extend(probs.detach().cpu().flatten().tolist())
             all_labels.extend([int(round(float(t))) for t in targets.detach().cpu().flatten().tolist()])
 
-            if isinstance(metadata, dict) and "manipulation" in metadata:
-                manips = metadata["manipulation"]
-                if isinstance(manips, (list, tuple)):
-                    all_manipulations.extend(manips)
-                else:
-                    all_manipulations.append(str(manips))
-            else:
-                all_manipulations.extend(["unknown"] * batch_size)
+            all_manipulations.extend(_extract_meta_column(metadata, "manipulation", batch_size, "unknown"))
+            paths = _extract_meta_column(metadata, "path", batch_size, f"sample_{batch_idx}")
+            vids = _extract_meta_column(metadata, "video_id", batch_size, "")
+            fids = _extract_meta_column(metadata, "frame_ids", batch_size, "")
+            if all(v == "" for v in fids):
+                fids = _extract_meta_column(metadata, "frame_id", batch_size, "")
+            for i in range(batch_size):
+                all_video_ids.append(vids[i] if vids[i] else Path(paths[i]).parent.name)
+                all_frame_ids.append(fids[i] if fids[i] else Path(paths[i]).stem)
 
     avg_loss = total_loss / max(total_samples, 1)
 
@@ -77,6 +92,16 @@ def evaluate_baseline(
         manipulations=all_manipulations,
     )
     metrics["loss"] = round(avg_loss, 4)
+
+    video_predictions, video_metrics = aggregate_frame_predictions_by_video(
+        video_ids=all_video_ids,
+        frame_ids=all_frame_ids,
+        probabilities=all_probabilities,
+        labels=all_labels,
+        manipulations=all_manipulations,
+    )
+    if video_metrics:
+        video_metrics["loss"] = round(avg_loss, 4)
 
     fpr_list: list[float] = []
     tpr_list: list[float] = []
@@ -88,11 +113,15 @@ def evaluate_baseline(
 
     return {
         "metrics": metrics,
+        "video_metrics": video_metrics,
+        "video_predictions": video_predictions,
         "loss": avg_loss,
         "logits": all_logits,
         "probabilities": all_probabilities,
         "labels": all_labels,
         "manipulations": all_manipulations,
+        "video_ids": all_video_ids,
+        "frame_ids": all_frame_ids,
         "fpr_list": fpr_list,
         "tpr_list": tpr_list,
         "thresholds_list": thresholds_list,

@@ -626,7 +626,7 @@ def _load_cached_detector(
     if not isinstance(checkpoint, Mapping):
         raise XceptionModelError("Xception checkpoint root must be a metadata object")
 
-    if "architecture" not in checkpoint:
+    if "architecture" not in checkpoint and "model_name" not in checkpoint:
         actual_digest = _sha256_file(checkpoint_file)
         if actual_digest != PUBLIC_CHECKPOINT_SHA256:
             raise XceptionModelError(
@@ -645,6 +645,14 @@ def _load_cached_detector(
             ) from error
         model.eval()
         return PublicXceptionDetector(model, torch, transforms)
+
+    if (
+        checkpoint.get("architecture") == "HybridBiLSTMAttention"
+        or checkpoint.get("model_name") == "hybrid"
+    ):
+        from app.services.proposed_detector import ProposedHybridDetector
+
+        return ProposedHybridDetector.from_checkpoint(checkpoint_file, device=device)
 
     validate_checkpoint_contract(checkpoint)
 

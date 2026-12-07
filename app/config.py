@@ -15,8 +15,11 @@ DATABASE_PATH = Path(
     os.getenv("DEEPTRACE_DATABASE_PATH", str(BASE_DIR / "data" / "deeptrace.sqlite3"))
 ).expanduser()
 WEIGHTS_DIR = BASE_DIR / "weights"
+PROPOSED_CHECKPOINT = Path(
+    os.getenv("PROPOSED_CHECKPOINT", str(WEIGHTS_DIR / "hybrid.pth"))
+).expanduser()
 XCEPTION_CHECKPOINT = Path(
-    os.getenv("XCEPTION_CHECKPOINT", str(WEIGHTS_DIR / "xception_deepfake.pth"))
+    os.getenv("XCEPTION_CHECKPOINT", str(PROPOSED_CHECKPOINT))
 ).expanduser()
 
 # ML pipeline defaults (Phase 1)

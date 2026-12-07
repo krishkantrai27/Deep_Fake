@@ -50,7 +50,8 @@ from models import (
 )
 from training.augmentation import get_val_transforms
 from training.dataset_loader import DeepfakeDataset
-from training.metrics import calculate_auc, calculate_eer, compute_all_metrics
+from datasets.splits import count_videos_and_frames
+from training.metrics import bootstrap_auc_ci, calculate_auc, calculate_eer, compute_all_metrics
 from utils.seed import set_seed
 
 TARGET_DATASETS = ["Celeb-DF-v2", "DFDC_subset", "FF++ c40"]
@@ -421,12 +422,17 @@ def evaluate_model_on_records(
 
     has_both = (any(y == 0 for y in all_labels) and any(y == 1 for y in all_labels))
     if has_both:
-        auc_score = calculate_auc(all_probs, all_labels)
+        auc_score, auc_ci_low, auc_ci_high = bootstrap_auc_ci(
+            all_probs, all_labels, n_bootstrap=1000, confidence=0.95, seed=42
+        )
         eer_score, _ = calculate_eer(all_probs, all_labels)
     else:
         auc_score = 0.5
+        auc_ci_low = 0.5
+        auc_ci_high = 0.5
         eer_score = 0.5
 
+    counts = count_videos_and_frames(records)
     ece_val = calculate_ece(all_probs, all_labels, n_bins=10)
     calib_bins = compute_calibration_bins(all_probs, all_labels, n_bins=10)
     brier = sum((p - y) ** 2 for p, y in zip(all_probs, all_labels)) / total
@@ -434,6 +440,8 @@ def evaluate_model_on_records(
     return {
         "accuracy": float(round(accuracy, 4)),
         "auc": float(round(auc_score, 4)),
+        "auc_ci_low": float(round(auc_ci_low, 4)),
+        "auc_ci_high": float(round(auc_ci_high, 4)),
         "eer": float(round(eer_score, 4)),
         "f1": float(round(f1, 4)),
         "precision": float(round(precision, 4)),
@@ -441,6 +449,12 @@ def evaluate_model_on_records(
         "ece": float(round(ece_val, 4)),
         "brier_score": float(round(brier, 4)),
         "samples": total,
+        "videos_total": counts["videos_total"],
+        "videos_real": counts["videos_real"],
+        "videos_fake": counts["videos_fake"],
+        "frames_total": counts["frames_total"],
+        "frames_real": counts["frames_real"],
+        "frames_fake": counts["frames_fake"],
         "probabilities": all_probs,
         "labels": all_labels,
         "calibration_bins": calib_bins,
@@ -720,6 +734,8 @@ def run_cross_dataset_evaluation(
                 "eval_dataset": ds_name,
                 "accuracy": eval_res["accuracy"],
                 "auc": eval_res["auc"],
+                "auc_ci_low": eval_res["auc_ci_low"],
+                "auc_ci_high": eval_res["auc_ci_high"],
                 "eer": eval_res["eer"],
                 "f1": eval_res["f1"],
                 "precision": eval_res["precision"],
@@ -727,17 +743,21 @@ def run_cross_dataset_evaluation(
                 "ece": eval_res["ece"],
                 "brier_score": eval_res["brier_score"],
                 "samples": eval_res["samples"],
+                "videos_total": eval_res["videos_total"],
+                "videos_real": eval_res["videos_real"],
+                "videos_fake": eval_res["videos_fake"],
+                "frames_total": eval_res["frames_total"],
+                "frames_real": eval_res["frames_real"],
+                "frames_fake": eval_res["frames_fake"],
             })
 
             all_probs_for_model.extend(eval_res.get("probabilities", []))
             all_labels_for_model.extend(eval_res.get("labels", []))
 
-        # Overall calibration across targets
         calibration_map[m_name] = compute_calibration_bins(
             all_probs_for_model, all_labels_for_model, n_bins=10
         )
 
-    # 4. Write CSV
     csv_path = Path(output_csv)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
@@ -745,6 +765,8 @@ def run_cross_dataset_evaluation(
         "eval_dataset",
         "accuracy",
         "auc",
+        "auc_ci_low",
+        "auc_ci_high",
         "eer",
         "f1",
         "precision",
@@ -752,6 +774,12 @@ def run_cross_dataset_evaluation(
         "ece",
         "brier_score",
         "samples",
+        "videos_total",
+        "videos_real",
+        "videos_fake",
+        "frames_total",
+        "frames_real",
+        "frames_fake",
     ]
     with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)

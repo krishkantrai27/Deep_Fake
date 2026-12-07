@@ -7,7 +7,7 @@ import unittest
 
 from PIL import Image
 
-from app.config import XCEPTION_CHECKPOINT
+from app.config import WEIGHTS_DIR, XCEPTION_CHECKPOINT
 from app.services.xception_detector import (
     ARCHITECTURE,
     IMAGE_SIZE,
@@ -283,8 +283,10 @@ class XceptionContractTests(unittest.TestCase):
 
 
 class PublicXceptionCheckpointSmokeTests(unittest.TestCase):
+    PUBLIC_CKPT_PATH = WEIGHTS_DIR / "xception_deepfake.pth"
+
     @unittest.skipUnless(
-        XCEPTION_CHECKPOINT.is_file()
+        PUBLIC_CKPT_PATH.is_file()
         and importlib.util.find_spec("torch") is not None
         and importlib.util.find_spec("torchvision") is not None,
         "The optional public checkpoint and PyTorch runtime are not installed",
@@ -293,7 +295,7 @@ class PublicXceptionCheckpointSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             image_path = Path(directory) / "smoke.png"
             Image.new("RGB", (320, 240), (132, 88, 170)).save(image_path)
-            detector = get_xception_detector(XCEPTION_CHECKPOINT)
+            detector = get_xception_detector(self.PUBLIC_CKPT_PATH)
             self.assertIsNotNone(detector)
             result = detector.predict(image_path)
 

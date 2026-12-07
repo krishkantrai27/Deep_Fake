@@ -9,11 +9,14 @@ import unittest
 
 import config
 from datasets.dummy import create_dummy_dataset
-from datasets.ingest import load_manifest
+from datasets.ingest import ManifestRecord, load_group_manifest, load_manifest, write_group_manifest
+from datasets.pipelines import FFPP_MANIPULATIONS, build_celeb_df_v2_manifest, build_ffpp_c23_manifest
 from datasets.splits import (
+    MIN_VIDEOS_PER_CLASS,
     class_ratio_report,
     read_split_csv,
     split_by_identity,
+    validate_min_videos_per_class,
     verify_no_identity_leakage,
     write_splits,
 )
@@ -83,6 +86,142 @@ class IdentityLeakageTests(unittest.TestCase):
             records = load_manifest(manifest_path)
             splits = split_by_identity(records, seed=config.SEED)
             verify_no_identity_leakage(splits)
+
+    def test_ffpp_c23_manifest_requires_all_four_manipulations_and_originals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig_dir = root / "original_sequences" / "youtube" / "c23" / "videos"
+            orig_dir.mkdir(parents=True)
+            (orig_dir / "000.mp4").write_bytes(b"v")
+            (orig_dir / "001.mp4").write_bytes(b"v")
+
+            for manip in FFPP_MANIPULATIONS:
+                m_dir = root / "manipulated_sequences" / manip / "c23" / "videos"
+                m_dir.mkdir(parents=True)
+                (m_dir / "000_001.mp4").write_bytes(b"v")
+
+            records = build_ffpp_c23_manifest(root, require_all_manipulations=True)
+            self.assertEqual(len(records), 6)
+            manips_found = {rec.manipulation for rec in records}
+            self.assertEqual(manips_found, {"original", *FFPP_MANIPULATIONS})
+
+            nt_file = root / "manipulated_sequences" / "NeuralTextures" / "c23" / "videos" / "000_001.mp4"
+            nt_file.unlink()
+            with self.assertRaises(ValueError):
+                build_ffpp_c23_manifest(root, require_all_manipulations=True)
+
+    def test_celeb_df_v2_manifest_identity_coupling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for sub, fname in (
+                ("Celeb-real", "id0_0000.mp4"),
+                ("YouTube-real", "00000.mp4"),
+                ("Celeb-synthesis", "id0_id1_0000.mp4"),
+            ):
+                d = root / sub
+                d.mkdir(parents=True)
+                (d / fname).write_bytes(b"v")
+
+            records = build_celeb_df_v2_manifest(root)
+            self.assertEqual(len(records), 3)
+            synth = [r for r in records if r.label == 1][0]
+            self.assertEqual(synth.identity_id, "celeb_id0")
+            self.assertEqual(synth.target_identity_id, "celeb_id1")
+            self.assertEqual(synth.group_id, "celeb_pair_id0_id1")
+
+    def test_group_manifest_zero_overlap_and_minimum_100_videos_per_class(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            records: list[ManifestRecord] = []
+            for pair_idx in range(1100):
+                src = f"id_{pair_idx * 2:04d}"
+                tgt = f"id_{pair_idx * 2 + 1:04d}"
+                grp = f"grp_{pair_idx:04d}"
+                records.append(
+                    ManifestRecord(
+                        path=f"real_{pair_idx:04d}.mp4",
+                        label=0,
+                        label_name="real",
+                        identity_id=src,
+                        target_identity_id="",
+                        dataset="FF++_c23",
+                        manipulation="original",
+                        compression="c23",
+                        source="test",
+                        license="research",
+                        video_id=f"vid_real_{pair_idx:04d}",
+                        group_id=grp,
+                    )
+                )
+                records.append(
+                    ManifestRecord(
+                        path=f"fake_{pair_idx:04d}.mp4",
+                        label=1,
+                        label_name="fake",
+                        identity_id=src,
+                        target_identity_id=tgt,
+                        dataset="FF++_c23",
+                        manipulation="Deepfakes",
+                        compression="c23",
+                        source="test",
+                        license="research",
+                        video_id=f"vid_fake_{pair_idx:04d}",
+                        group_id=grp,
+                    )
+                )
+
+            manifest_path = tmp_path / "group_manifest.csv"
+            write_group_manifest(records, manifest_path)
+            loaded = load_group_manifest(manifest_path)
+            splits = split_by_identity(
+                loaded,
+                seed=42,
+                min_videos_per_class=MIN_VIDEOS_PER_CLASS,
+            )
+            verify_no_identity_leakage(splits)
+            report = validate_min_videos_per_class(splits, min_videos_per_class=MIN_VIDEOS_PER_CLASS)
+            for split_name in ("train", "val", "test"):
+                self.assertGreaterEqual(report[split_name]["videos_real"], 100)
+                self.assertGreaterEqual(report[split_name]["videos_fake"], 100)
+
+    def test_fails_loudly_when_any_split_has_fewer_than_100_videos_per_class(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root, manifest_path = create_dummy_dataset(tmp, num_identities=12, seed=42)
+            records = load_manifest(manifest_path, data_root=root)
+            with self.assertRaises(ValueError):
+                split_by_identity(records, seed=42, min_videos_per_class=100)
+
+    def test_verify_no_identity_leakage_detects_group_and_identity_overlap(self) -> None:
+        rec_a = ManifestRecord(
+            path="a.png",
+            label=0,
+            label_name="real",
+            identity_id="id_1",
+            target_identity_id="",
+            dataset="FF++_c23",
+            manipulation="original",
+            compression="c23",
+            source="test",
+            license="research",
+            video_id="vid_1",
+            group_id="grp_shared",
+        )
+        rec_b = ManifestRecord(
+            path="b.png",
+            label=1,
+            label_name="fake",
+            identity_id="id_2",
+            target_identity_id="",
+            dataset="FF++_c23",
+            manipulation="Deepfakes",
+            compression="c23",
+            source="test",
+            license="research",
+            video_id="vid_2",
+            group_id="grp_shared",
+        )
+        with self.assertRaises(AssertionError):
+            verify_no_identity_leakage({"train": [rec_a], "val": [rec_b], "test": []})
 
 
 if __name__ == "__main__":

@@ -18,7 +18,8 @@ from PIL import Image
 import numpy as np
 
 from app.main import app
-from app.config import MAX_UPLOAD_BYTES
+from app.config import MAX_UPLOAD_BYTES, XCEPTION_CHECKPOINT
+from video.preprocess import create_synthetic_face_video
 
 
 @pytest.fixture
@@ -141,3 +142,31 @@ class TestPhase8APIContract:
             assert data["label"] == "withheld"
             assert data["prob_fake"] is None
             assert data["verdict"] == "Insufficient evidence"
+
+    def test_default_checkpoint_targets_proposed_hybrid_not_public_ffhq(self):
+        assert XCEPTION_CHECKPOINT.name == "hybrid.pth"
+
+    def test_valid_video_returns_pfake_heatmap_and_temporal_aggregation(self, client, tmp_path):
+        video_path = create_synthetic_face_video(
+            tmp_path / "api_test_video.mp4",
+            num_frames=4,
+            has_face=True,
+            seed=42,
+        )
+        video_bytes = video_path.read_bytes()
+        response = client.post(
+            "/api/analyze",
+            files={"file": ("api_test_video.mp4", video_bytes, "video/mp4")},
+            data={"case_title": "Video Test", "investigator": "Test Analyst"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["media_type"] == "video"
+        assert data["model_id"] == "hybrid"
+        assert data["aggregation_method"] == "bilstm_temporal_attention_pooling"
+        assert data["frames_used"] >= 1
+        assert data["prob_fake"] is not None
+        assert 0.0 <= data["prob_fake"] <= 1.0
+        assert isinstance(data["heatmap_urls"], list)
+        assert len(data["heatmap_urls"]) >= 1
+        assert data["heatmap_urls"][0].startswith("data:image/jpeg;base64,")

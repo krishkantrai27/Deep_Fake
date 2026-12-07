@@ -152,6 +152,32 @@ class TestGradCAMCoreContract:
         assert mean_diff > 0.01, f"Expected noticeable shift after randomization, got mean diff {mean_diff}"
         assert max_diff > 0.05, f"Expected max diff > 0.05, got {max_diff}"
 
+    def test_proposed_hybrid_final_conv_layer_and_saliency_sanity_check(self):
+        torch.manual_seed(202)
+        model = create_hybrid_model(pretrained=False)
+        model.eval()
+        layer_name, last_conv = find_last_conv_layer(model)
+        self.assert_layer_name = layer_name
+        assert layer_name == "backbone.conv4.pointwise"
+
+        seq = torch.randn(1, 2, 4, 128, 128)
+        cam_engine = GradCAM(model=model)
+        assert cam_engine.layer_name == "backbone.conv4.pointwise"
+
+        res_before = cam_engine.generate(seq)
+        map_before = res_before.heatmaps.copy()
+
+        with torch.no_grad():
+            nn.init.normal_(last_conv.weight, mean=0.0, std=1.0)
+            if last_conv.bias is not None:
+                nn.init.normal_(last_conv.bias, mean=0.0, std=1.0)
+            nn.init.normal_(model.classifier.weight, mean=0.0, std=1.0)
+
+        res_after = cam_engine.generate(seq)
+        map_after = res_after.heatmaps.copy()
+        mean_diff = float(np.mean(np.abs(map_before - map_after)))
+        assert mean_diff > 0.01, f"Hybrid saliency sanity check failed: mean_diff={mean_diff}"
+
 
 # ---------------------------------------------------------------------------
 # Grad-CAM++ and Colormap Overlay Tests

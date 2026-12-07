@@ -1,22 +1,62 @@
-"""Dataset loading and batching for deepfake training and evaluation.
-
-Supports split CSVs, manifests, face crop directories, and synthetic dummy fallback.
-"""
+"""Dataset loading and batching for deepfake training and evaluation."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+import numpy as np
 from PIL import Image, ImageOps
 import torch
 from torch.utils.data import DataLoader, Dataset
 
 import config
-from datasets.ingest import ManifestRecord, load_manifest, write_manifest
-from datasets.splits import class_ratio_report, split_by_identity, write_splits
+from datasets.ingest import ManifestRecord, load_manifest
+from datasets.splits import split_by_identity, write_splits
 from frequency.fft import fft_channel
-from training.augmentation import get_train_transforms, get_val_transforms
+from training.augmentation import (
+    get_tensor_transforms,
+    get_train_pil_transforms,
+    get_val_pil_transforms,
+    get_val_transforms,
+)
+
+
+def _resolve_media_path(path_str: str, data_root: Path) -> Path:
+    path = Path(path_str)
+    if path.is_absolute():
+        return path
+    candidates = [
+        data_root / path,
+        config.BASE_DIR / path,
+        config.DATA_DIR / path,
+        path,
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return data_root / path
+
+
+def _load_or_compute_fft(
+    pil_image: Image.Image,
+    target_h: int,
+    target_w: int,
+    spectral_path_str: str,
+    use_cached_spectral: bool,
+) -> np.ndarray:
+    if use_cached_spectral and spectral_path_str:
+        spec_path = Path(spectral_path_str)
+        if spec_path.is_file():
+            loaded = np.load(spec_path)
+            if loaded.shape == (target_h, target_w):
+                return np.asarray(loaded, dtype=np.float32)
+
+    if pil_image.size != (target_w, target_h):
+        img_for_fft = pil_image.resize((target_w, target_h), Image.Resampling.BILINEAR)
+    else:
+        img_for_fft = pil_image
+    return fft_channel(img_for_fft)
 
 
 class DeepfakeDataset(Dataset):
@@ -28,11 +68,28 @@ class DeepfakeDataset(Dataset):
         data_root: str | Path | None = None,
         transform: Any = None,
         use_fft: bool = False,
+        *,
+        is_train: bool = False,
+        image_size: int = config.IMAGE_SIZE,
+        pil_perturbation: Any = None,
     ) -> None:
         self.records = list(records)
         self.data_root = Path(data_root) if data_root else config.BASE_DIR
-        self.transform = transform if transform is not None else get_val_transforms()
         self.use_fft = use_fft
+        self.is_train = is_train
+        self.image_size = image_size
+        self.custom_transform = transform
+        self.pil_perturbation = pil_perturbation
+        if transform is None:
+            self.pil_transform = (
+                get_train_pil_transforms(image_size=image_size)
+                if is_train
+                else get_val_pil_transforms(image_size=image_size)
+            )
+            self.tensor_transform = get_tensor_transforms()
+        else:
+            self.pil_transform = None
+            self.tensor_transform = None
 
     def __len__(self) -> int:
         return len(self.records)
@@ -45,26 +102,21 @@ class DeepfakeDataset(Dataset):
             manipulation = record.manipulation or ("fake" if record.label == 1 else "original")
             identity_id = record.identity_id
             dataset_name = record.dataset
+            video_id = record.video_id or Path(path_str).parent.name
+            spectral_path_str = record.spectral_path
+            frame_id = str(record.frame_index) if record.frame_index >= 0 else Path(path_str).stem
         else:
             path_str = str(record["path"])
             label_val = float(record.get("label", 0))
-            manipulation = record.get("manipulation", "unknown")
-            identity_id = record.get("identity_id", "")
-            dataset_name = record.get("dataset", "")
+            manipulation = str(record.get("manipulation", "unknown"))
+            identity_id = str(record.get("identity_id", ""))
+            dataset_name = str(record.get("dataset", ""))
+            video_id = str(record.get("video_id", "")) or Path(path_str).parent.name
+            spectral_path_str = str(record.get("spectral_path", ""))
+            raw_fid = record.get("frame_index", -1)
+            frame_id = str(raw_fid) if isinstance(raw_fid, int) and raw_fid >= 0 else Path(path_str).stem
 
-        path = Path(path_str)
-        if not path.is_absolute():
-            # Check data_root / path, then BASE_DIR / path, then data / path
-            candidates = [
-                self.data_root / path,
-                config.BASE_DIR / path,
-                config.DATA_DIR / path,
-                path,
-            ]
-            for candidate in candidates:
-                if candidate.is_file():
-                    path = candidate
-                    break
+        path = _resolve_media_path(path_str, self.data_root)
 
         try:
             with Image.open(path) as source:
@@ -73,14 +125,28 @@ class DeepfakeDataset(Dataset):
         except (OSError, ValueError) as error:
             raise ValueError(f"Could not load image at {path}: {error}") from error
 
-        tensor = self.transform(image)
+        if self.pil_perturbation is not None:
+            image = self.pil_perturbation(image)
+
+        if self.custom_transform is not None:
+            tensor = self.custom_transform(image)
+            fft_source = image
+            use_cached = not self.is_train and self.pil_perturbation is None
+        else:
+            aug_image = self.pil_transform(image)
+            tensor = self.tensor_transform(aug_image)
+            fft_source = aug_image
+            use_cached = not self.is_train and self.pil_perturbation is None
+
         if self.use_fft:
             target_h, target_w = tensor.shape[1], tensor.shape[2]
-            if image.size != (target_w, target_h):
-                img_for_fft = image.resize((target_w, target_h), Image.Resampling.BILINEAR)
-            else:
-                img_for_fft = image
-            fft_map = fft_channel(img_for_fft)
+            fft_map = _load_or_compute_fft(
+                fft_source,
+                target_h,
+                target_w,
+                spectral_path_str,
+                use_cached_spectral=use_cached,
+            )
             fft_t = torch.from_numpy(fft_map).unsqueeze(0).to(dtype=tensor.dtype)
             tensor = torch.cat([tensor, fft_t], dim=0)
 
@@ -91,6 +157,8 @@ class DeepfakeDataset(Dataset):
             "manipulation": manipulation,
             "identity_id": identity_id,
             "dataset": dataset_name,
+            "video_id": video_id,
+            "frame_id": frame_id,
         }
         return tensor, label_tensor, metadata
 
@@ -115,7 +183,6 @@ def build_or_load_splits(
         records_by_split["val"] = load_manifest(val_csv, data_root=data_root)
         records_by_split["test"] = load_manifest(test_csv, data_root=data_root)
     else:
-        # Check provided manifest, or default manifests dir
         manifest_file: Path | None = None
         if manifest_path and Path(manifest_path).is_file():
             manifest_file = Path(manifest_path)
@@ -128,14 +195,13 @@ def build_or_load_splits(
         if manifest_file is not None:
             records = load_manifest(manifest_file, data_root=data_root)
         else:
-            # Check if data/faces/ has preprocessed crops
             faces_dir = config.FACES_DIR
             if faces_dir.is_dir():
                 records = _discover_faces_manifest(faces_dir)
 
             if len(records) < 4:
-                # Synthetic dummy fallback for testing/smoke runs
                 from datasets.dummy import create_dummy_dataset
+
                 dummy_dir = config.DATA_DIR / "dummy_data"
                 dummy_dir.mkdir(parents=True, exist_ok=True)
                 _, dummy_manifest = create_dummy_dataset(
@@ -146,7 +212,6 @@ def build_or_load_splits(
                 )
                 records = load_manifest(dummy_manifest, data_root=dummy_dir)
 
-        # Split into train/val/test using identity-disjoint Union-Find
         splits = split_by_identity(records, seed=seed)
         write_splits(splits, output_dir=splits_path)
         records_by_split = splits
@@ -158,7 +223,6 @@ def build_or_load_splits(
 
 
 def _discover_faces_manifest(faces_dir: Path) -> list[ManifestRecord]:
-    """Scan preprocessed face crops in data/faces/ and build ManifestRecord list."""
     records: list[ManifestRecord] = []
     video_folders = sorted([p for p in faces_dir.iterdir() if p.is_dir()])
     for idx, folder in enumerate(video_folders):
@@ -179,6 +243,8 @@ def _discover_faces_manifest(faces_dir: Path) -> list[ManifestRecord]:
                     compression="c23",
                     source="preprocessed_faces",
                     license="internal_research",
+                    video_id=folder_name,
+                    group_id=ident,
                 )
             )
     return records
@@ -188,7 +254,6 @@ def _apply_subset(
     splits: dict[str, list[ManifestRecord]],
     total_subset: int,
 ) -> dict[str, list[ManifestRecord]]:
-    """Subset splits proportionally to meet total_subset constraint while maintaining balanced labels."""
     if total_subset >= 100:
         val_target = 40
         test_target = 40
@@ -206,14 +271,12 @@ def _apply_subset(
         if len(recs) <= target:
             subsetted[split_name] = recs
             continue
-        # Split balanced by label
         reals = [r for r in recs if r.label == 0]
         fakes = [r for r in recs if r.label == 1]
         half = target // 2
         picked_reals = reals[:half] if len(reals) >= half else reals
         picked_fakes = fakes[: (target - len(picked_reals))]
         picked = picked_reals + picked_fakes
-        # If still short, backfill
         if len(picked) < target:
             remaining = [r for r in recs if r not in picked]
             picked.extend(remaining[: (target - len(picked))])
@@ -231,17 +294,16 @@ def get_dataloaders(
     use_fft: bool = False,
 ) -> dict[str, DataLoader]:
     """Create PyTorch DataLoaders for train, val, and test splits."""
-    train_transform = get_train_transforms(image_size=image_size)
-    val_transform = get_val_transforms(image_size=image_size)
-
     loaders: dict[str, DataLoader] = {}
 
     if "train" in splits and splits["train"]:
         train_ds = DeepfakeDataset(
             splits["train"],
             data_root=data_root,
-            transform=train_transform,
+            transform=None,
             use_fft=use_fft,
+            is_train=True,
+            image_size=image_size,
         )
         loaders["train"] = DataLoader(
             train_ds,
@@ -256,8 +318,10 @@ def get_dataloaders(
             ds = DeepfakeDataset(
                 splits[split_name],
                 data_root=data_root,
-                transform=val_transform,
+                transform=None,
                 use_fft=use_fft,
+                is_train=False,
+                image_size=image_size,
             )
             loaders[split_name] = DataLoader(
                 ds,

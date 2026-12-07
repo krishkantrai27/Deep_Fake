@@ -1,0 +1,22 @@
+\begin{table}[t]
+\caption{Training Configuration: Target Protocol vs. Logged Runs}
+\label{tab:train_config}
+\centering
+\begin{tabular}{ll}
+\toprule
+\textbf{Item} & \textbf{Setting (Codebase / Logged Runs)} \\
+\midrule
+Optimiser & AdamW ($\text{lr}=10^{-4}$, weight decay $10^{-5}$) \\
+LR Schedule & CosineAnnealingLR ($\eta_{\min}=10^{-6}$) \\
+Logged Epochs & 1 (baseline/FFT); 5 (hybrid); 25 (full target) \\
+Batch Size & 16 frames (baseline/FFT); 2 seqs (hybrid CPU) \\
+Input Size & $299 \times 299$, 3 ch (RGB) or 4 ch (RGB + 2D-FFT) \\
+Sequence Length & $T=4$ (logged CPU); $T=16$ (CUDA target) \\
+Bi-LSTM & 2 layers, 256 units/dir, dropout 0.4 \\
+Classifier Head & Dropout(0.4), Linear($512 \rightarrow 1$) \\
+Reproducibility & Union-Find disjoint splits, seed $S=42$ \\
+Execution Device & CPU (PyTorch 2.15, timm, OpenCV, facenet-pytorch) \\
+Web Stack & FastAPI 0.115 + SQLite + React 18 / Vite 5 \\
+\bottomrule
+\end{tabular}
+\end{table}

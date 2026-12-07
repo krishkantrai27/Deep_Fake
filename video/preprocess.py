@@ -1,6 +1,6 @@
 """Video preprocessing CLI and pipeline: uniform keyframe sampling, MTCNN face detection,
 
-5-landmark similarity alignment to 299x299, and crop caching to data/faces/.
+5-landmark similarity alignment to 299x299, and disk caching of aligned frames and FFT spectral maps.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ import argparse
 import json
 import logging
 from pathlib import Path
-import sys
 from typing import Any, Sequence
 
 import cv2
@@ -17,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import config
+from frequency.fft import fft_channel
 from image.face_aligner import extract_and_align_largest_face
 from video.frame_extractor import sample_uniform_frames
 
@@ -36,7 +36,7 @@ def create_synthetic_face_video(
     has_face: bool = True,
     seed: int = 42,
 ) -> Path:
-    """Helper to generate synthetic test videos with detectable faces or non-faces."""
+    """Generate synthetic test video with detectable facial features or background noise."""
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -49,23 +49,16 @@ def create_synthetic_face_video(
         draw = ImageDraw.Draw(img)
 
         if has_face:
-            # Slight head wobble for temporal realism
             dx = int(np.sin(i / 2.0) * 8.0)
             dy = int(np.cos(i / 2.0) * 5.0)
-
-            # Face oval
             draw.ellipse([80 + dx, 60 + dy, 240 + dx, 260 + dy], fill=(230, 190, 160))
-            # Eyes
             draw.ellipse([115 + dx, 120 + dy, 145 + dx, 140 + dy], fill=(255, 255, 255), outline=(0, 0, 0))
             draw.ellipse([125 + dx, 125 + dy, 135 + dx, 135 + dy], fill=(50, 30, 20))
             draw.ellipse([175 + dx, 120 + dy, 205 + dx, 140 + dy], fill=(255, 255, 255), outline=(0, 0, 0))
             draw.ellipse([185 + dx, 125 + dy, 195 + dx, 135 + dy], fill=(50, 30, 20))
-            # Nose
             draw.polygon([(160 + dx, 150 + dy), (150 + dx, 190 + dy), (170 + dx, 190 + dy)], fill=(210, 160, 130))
-            # Mouth
             draw.chord([130 + dx, 200 + dy, 190 + dx, 230 + dy], start=0, end=180, fill=(180, 70, 70))
         else:
-            # Noise / background with no face
             noise = rng.integers(0, 255, (width, height, 3), dtype=np.uint8)
             img = Image.fromarray(noise)
 
@@ -76,59 +69,115 @@ def create_synthetic_face_video(
     return out_path
 
 
+def cache_spectral_map(
+    aligned_face: Image.Image,
+    spectral_path: Path,
+    *,
+    cutoff_ratio: float = 0.15,
+    overwrite: bool = False,
+) -> Path:
+    """Compute and cache a float32 2D-FFT high-pass spectral map as a .npy file."""
+    if spectral_path.is_file() and not overwrite:
+        return spectral_path
+    spectral_path.parent.mkdir(parents=True, exist_ok=True)
+    spectral_map = fft_channel(aligned_face, cutoff_ratio=cutoff_ratio)
+    np.save(spectral_path, spectral_map.astype(np.float32, copy=False))
+    return spectral_path
+
+
 def process_single_video(
     video_path: Path,
     output_faces_dir: Path,
-    num_frames: int = 16,
-    device: str = "cpu",
-    target_size: int = 299,
+    num_frames: int = config.NUM_FRAMES,
+    device: str = config.DEVICE,
+    target_size: int = config.IMAGE_SIZE,
+    *,
+    video_id: str | None = None,
+    cache_spectral: bool = True,
+    cutoff_ratio: float = 0.15,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Process a single video: uniform frame sampling, MTCNN detect, alignment to 299x299, and caching.
-
-    Never crashes on corrupt, empty, or face-less videos; logs warnings and records stats.
-    """
-    video_name = video_path.stem
+    """Sample uniform frames, align largest MTCNN face to 299x299, and cache crops and spectral maps."""
+    video_name = video_id or video_path.stem
     result: dict[str, Any] = {
         "video_path": str(video_path),
         "video_name": video_name,
         "frames_sampled": 0,
         "faces_aligned": 0,
+        "spectral_maps_cached": 0,
+        "cache_hits": 0,
+        "frame_indices": [],
         "crop_paths": [],
+        "spectral_paths": [],
         "status": "failed",
     }
 
     try:
         frames = sample_uniform_frames(video_path, num_frames=num_frames)
     except Exception as exc:
-        logger.warning(f"Error sampling frames from corrupt/unsupported video {video_path}: {exc}")
+        logger.warning("Error sampling frames from video %s: %s", video_path, exc)
         return result
 
     result["frames_sampled"] = len(frames)
     if not frames:
-        logger.warning(f"No usable frames decoded from video {video_path}; skipping.")
+        logger.warning("No usable frames decoded from video %s; skipping.", video_path)
         return result
 
     video_crop_dir = output_faces_dir / video_name
     video_crop_dir.mkdir(parents=True, exist_ok=True)
 
-    aligned_crops = []
+    aligned_crops: list[Path] = []
+    cached_spectral: list[Path] = []
+    frame_indices: list[int] = []
+    cache_hits = 0
+
     for frame_info in frames:
-        idx = frame_info["frame_index"]
-        image = frame_info["image"]
-        aligned_face, meta = extract_and_align_largest_face(
-            image=image,
-            device=device,
-            target_size=target_size,
-            source_info=f"{video_name} (frame {idx})",
-        )
-        if aligned_face is not None:
-            crop_filename = f"frame_{idx:05d}_face.png"
-            crop_path = video_crop_dir / crop_filename
-            aligned_face.save(crop_path, format="PNG")
+        idx = int(frame_info["frame_index"])
+        crop_path = video_crop_dir / f"frame_{idx:05d}_face.png"
+        spectral_path = video_crop_dir / f"frame_{idx:05d}_fft.npy"
+
+        if not overwrite and crop_path.is_file() and (not cache_spectral or spectral_path.is_file()):
             aligned_crops.append(crop_path)
+            frame_indices.append(idx)
+            if cache_spectral:
+                cached_spectral.append(spectral_path)
+            cache_hits += 1
+            continue
+
+        aligned_face: Image.Image | None = None
+        if not overwrite and crop_path.is_file():
+            with Image.open(crop_path) as existing:
+                aligned_face = existing.convert("RGB")
+                aligned_face.load()
+        else:
+            image = frame_info["image"]
+            aligned_face, _ = extract_and_align_largest_face(
+                image=image,
+                device=device,
+                target_size=target_size,
+                source_info=f"{video_name} (frame {idx})",
+            )
+            if aligned_face is not None:
+                aligned_face.save(crop_path, format="PNG")
+
+        if aligned_face is not None:
+            aligned_crops.append(crop_path)
+            frame_indices.append(idx)
+            if cache_spectral:
+                cache_spectral_map(
+                    aligned_face,
+                    spectral_path,
+                    cutoff_ratio=cutoff_ratio,
+                    overwrite=overwrite,
+                )
+                cached_spectral.append(spectral_path)
 
     result["faces_aligned"] = len(aligned_crops)
+    result["spectral_maps_cached"] = len(cached_spectral)
+    result["cache_hits"] = cache_hits
+    result["frame_indices"] = frame_indices
     result["crop_paths"] = [str(p) for p in aligned_crops]
+    result["spectral_paths"] = [str(p) for p in cached_spectral]
     result["status"] = "success" if aligned_crops else "no_faces_detected"
     return result
 
@@ -137,16 +186,20 @@ def run_preprocessing_pipeline(
     video_paths: Sequence[Path],
     output_faces_dir: Path = config.FACES_DIR,
     demo_crops_dir: Path = config.DEMO_DIR / "crops",
-    subset: int = 20,
+    subset: int | None = 20,
     num_frames: int = config.NUM_FRAMES,
     device: str = config.DEVICE,
     target_size: int = config.IMAGE_SIZE,
+    *,
+    cache_spectral: bool = True,
+    cutoff_ratio: float = 0.15,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Batch preprocess video collection with crop caching and demo crop exports."""
+    """Batch preprocess video collection with crop and spectral map disk caching."""
     output_faces_dir.mkdir(parents=True, exist_ok=True)
     demo_crops_dir.mkdir(parents=True, exist_ok=True)
 
-    selected_paths = list(video_paths)[:subset]
+    selected_paths = list(video_paths)[:subset] if subset is not None else list(video_paths)
     results = []
     all_saved_crops: list[Path] = []
 
@@ -157,11 +210,13 @@ def run_preprocessing_pipeline(
             num_frames=num_frames,
             device=device,
             target_size=target_size,
+            cache_spectral=cache_spectral,
+            cutoff_ratio=cutoff_ratio,
+            overwrite=overwrite,
         )
         results.append(res)
-        all_saved_crops.extend([Path(p) for p in res["crop_paths"]])
+        all_saved_crops.extend(Path(p) for p in res["crop_paths"])
 
-    # Save 8 sample crops to demo/crops/
     demo_crops_saved: list[str] = []
     for i, crop_p in enumerate(all_saved_crops[:8]):
         target_demo_p = demo_crops_dir / f"crop_{i + 1:02d}.png"
@@ -170,7 +225,7 @@ def run_preprocessing_pipeline(
                 c_img.save(target_demo_p, format="PNG")
             demo_crops_saved.append(str(target_demo_p))
         except Exception as exc:
-            logger.warning(f"Could not copy sample crop to demo folder: {exc}")
+            logger.warning("Could not copy sample crop to demo folder: %s", exc)
 
     total_videos = len(selected_paths)
     videos_with_crops = sum(1 for r in results if r["faces_aligned"] > 0)
@@ -183,14 +238,22 @@ def run_preprocessing_pipeline(
         "success_rate_percent": round(success_rate, 2),
         "total_frames_sampled": sum(r["frames_sampled"] for r in results),
         "total_faces_aligned": sum(r["faces_aligned"] for r in results),
+        "total_spectral_maps_cached": sum(r["spectral_maps_cached"] for r in results),
+        "total_cache_hits": sum(r["cache_hits"] for r in results),
         "demo_crops_saved": len(demo_crops_saved),
         "demo_crops_paths": demo_crops_saved,
         "output_faces_dir": str(output_faces_dir),
     }
 
     logger.info(
-        f"Preprocessing summary: {videos_with_crops}/{total_videos} videos yielded crops "
-        f"({success_rate:.1f}%). {summary['total_faces_aligned']} total faces aligned to {target_size}x{target_size}."
+        "Preprocessing summary: %d/%d videos yielded crops (%.1f%%). %d faces aligned to %dx%d; %d spectral maps cached.",
+        videos_with_crops,
+        total_videos,
+        success_rate,
+        summary["total_faces_aligned"],
+        target_size,
+        target_size,
+        summary["total_spectral_maps_cached"],
     )
     return summary
 
@@ -216,13 +279,11 @@ def discover_or_create_videos(
 
     candidate_paths = sorted({p.resolve() for p in candidate_paths if p.is_file()})
 
-    # If no videos found in repository, generate sample videos so pipeline works out of the box
     if not candidate_paths:
         sample_dir = config.DATA_DIR / "sample_videos"
         sample_dir.mkdir(parents=True, exist_ok=True)
-        logger.info(f"No existing video files found; creating {subset} sample face videos in {sample_dir}.")
+        logger.info("No existing video files found; creating %d sample face videos in %s.", subset, sample_dir)
         for i in range(subset):
-            # 95%+ have faces, 1 has no face to verify skip behavior
             has_face = (i != 0) if subset > 5 else True
             v_name = f"sample_video_{i + 1:03d}_{'face' if has_face else 'noface'}.mp4"
             v_path = create_synthetic_face_video(
@@ -245,6 +306,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--target-size", type=int, default=config.IMAGE_SIZE, help="Aligned face crop size (default 299)")
     parser.add_argument("--faces-dir", type=Path, default=config.FACES_DIR, help="Destination directory for cached face crops")
     parser.add_argument("--demo-dir", type=Path, default=config.DEMO_DIR / "crops", help="Destination for demo sample crops")
+    parser.add_argument("--no-spectral", action="store_true", help="Skip caching 2D-FFT spectral maps")
+    parser.add_argument("--overwrite", action="store_true", help="Overwrite existing cached frames and spectral maps")
     args = parser.parse_args(argv)
 
     videos = discover_or_create_videos(args.video_dir, subset=args.subset)
@@ -256,6 +319,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         num_frames=args.num_frames,
         device=args.device,
         target_size=args.target_size,
+        cache_spectral=not args.no_spectral,
+        overwrite=args.overwrite,
     )
     print(json.dumps(summary, indent=2))
     return 0

@@ -1,0 +1,18 @@
+\begin{table}[t]
+\caption{Logged Workspace Dataset Splits and Cross-Dataset Subsets}
+\label{tab:datasets}
+\centering
+\begin{tabular}{lrrrl}
+\toprule
+\textbf{Split / Subset} & \textbf{Real} & \textbf{Fake} & \textbf{Total} & \textbf{Role / Source} \\
+\midrule
+Workspace Train & 56 & 64 & 120 & 16 disjoint IDs (synthetic crops) \\
+Workspace Val & 8 & 8 & 16 & 2 disjoint IDs (synthetic crops) \\
+Workspace Test & 8 & 8 & 16 & 2 disjoint IDs (synthetic crops) \\
+\midrule
+FF++ c40 Subset & 12 & 12 & 24 & Compression shift (synthetic) \\
+Celeb-DF v2 Subset & 12 & 12 & 24 & Blending shift (synthetic) \\
+DFDC Subset & 12 & 12 & 24 & Lighting/noise shift (synthetic) \\
+\bottomrule
+\end{tabular}
+\end{table}

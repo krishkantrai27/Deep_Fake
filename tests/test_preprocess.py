@@ -133,6 +133,49 @@ class FaceAlignmentAndPreprocessTests(unittest.TestCase):
             with Image.open(crops[0]) as sample_crop:
                 self.assertEqual(sample_crop.size, (299, 299))
 
+    def test_t16_uniform_sampling_and_spectral_disk_caching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            video_path = create_synthetic_face_video(
+                tmp_path / "sample_t16.mp4",
+                num_frames=20,
+                has_face=True,
+                seed=7,
+            )
+            out_dir = tmp_path / "cache"
+            first = process_single_video(
+                video_path=video_path,
+                output_faces_dir=out_dir,
+                num_frames=16,
+                device="cpu",
+                target_size=299,
+                video_id="ffpp_test_000",
+                cache_spectral=True,
+            )
+            self.assertEqual(first["frames_sampled"], 16)
+            self.assertEqual(first["faces_aligned"], 16)
+            self.assertEqual(first["spectral_maps_cached"], 16)
+            self.assertEqual(first["cache_hits"], 0)
+
+            spec = np.load(first["spectral_paths"][0])
+            self.assertEqual(spec.shape, (299, 299))
+            self.assertEqual(spec.dtype, np.float32)
+            self.assertGreaterEqual(float(spec.min()), 0.0)
+            self.assertLessEqual(float(spec.max()), 1.0)
+
+            second = process_single_video(
+                video_path=video_path,
+                output_faces_dir=out_dir,
+                num_frames=16,
+                device="cpu",
+                target_size=299,
+                video_id="ffpp_test_000",
+                cache_spectral=True,
+            )
+            self.assertEqual(second["cache_hits"], 16)
+            self.assertEqual(second["crop_paths"], first["crop_paths"])
+            self.assertEqual(second["spectral_paths"], first["spectral_paths"])
+
 
 if __name__ == "__main__":
     unittest.main()
