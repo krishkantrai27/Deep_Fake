@@ -261,8 +261,9 @@ class TestTemporalAttentionRanking:
 # Demo Generator Acceptance Test
 # ---------------------------------------------------------------------------
 class TestDemoOverlaysGeneration:
-    def test_demo_gradcam_acceptance_outputs(self, tmp_path):
-        """Verify generation of overlays for 5 real + 5 fake in demo/gradcam/."""
+    def test_demo_gradcam_acceptance_outputs(self, tmp_path, monkeypatch):
+        repo_root = Path(__file__).resolve().parents[1]
+        monkeypatch.chdir(repo_root)
         demo_dir = tmp_path / "gradcam_test"
         manifest = generate_demo_gradcam_overlays(
             output_dir=str(demo_dir),

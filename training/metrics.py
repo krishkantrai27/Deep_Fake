@@ -155,6 +155,14 @@ def calculate_average_precision(
     return average_precision
 
 
+def calculate_brier(probabilities: Sequence[float], labels: Sequence[int]) -> float:
+    """Compute Brier score (mean squared error of predicted probabilities)."""
+    if len(probabilities) != len(labels) or not probabilities:
+        return 0.0
+    total = sum((float(p) - float(y)) ** 2 for p, y in zip(probabilities, labels))
+    return float(round(total / len(probabilities), 4))
+
+
 def calculate_ece(
     probabilities: Sequence[float],
     labels: Sequence[int],
@@ -261,6 +269,7 @@ def compute_all_metrics(
         eer_threshold = 0.5
 
     ece_score = calculate_ece(probabilities, labels, n_bins=10)
+    brier_score = calculate_brier(probabilities, labels)
 
     per_manipulation_recall: dict[str, float] = {}
     if manipulations is not None and len(manipulations) == len(labels):
@@ -285,6 +294,7 @@ def compute_all_metrics(
         "eer": round(eer_score, 4),
         "eer_threshold": round(eer_threshold, 4),
         "ece": ece_score,
+        "brier": brier_score,
         "per_manipulation_recall": per_manipulation_recall,
         "confusion_matrix": {"tp": tp, "tn": tn, "fp": fp, "fn": fn},
         "sample_counts": {
@@ -365,6 +375,27 @@ def save_raw_predictions_csv(
             writer.writerow({
                 "video_id": row["video_id"],
                 "frame_ids": row["frame_ids"],
+                "label": row["label"],
+                "score": row["score"],
+            })
+    return csv_path
+
+
+def save_frame_predictions_csv(
+    prediction_rows: Sequence[Mapping[str, Any]],
+    output_csv_path: str | Path,
+) -> Path:
+    """Save per-frame raw prediction rows (video_id, frame_id, label, score) to CSV."""
+    csv_path = Path(output_csv_path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = ["video_id", "frame_id", "label", "score"]
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in prediction_rows:
+            writer.writerow({
+                "video_id": row["video_id"],
+                "frame_id": row["frame_id"],
                 "label": row["label"],
                 "score": row["score"],
             })
@@ -690,6 +721,7 @@ __all__ = [
     "bootstrap_auc_ci",
     "calculate_auc",
     "calculate_average_precision",
+    "calculate_brier",
     "calculate_class_conditional_conformal_thresholds",
     "calculate_ece",
     "calculate_eer",
@@ -697,6 +729,7 @@ __all__ = [
     "compute_all_metrics",
     "plot_roc_curve",
     "save_baseline_results",
+    "save_frame_predictions_csv",
     "save_raw_predictions_csv",
     "select_operating_thresholds",
     "sha256_file",

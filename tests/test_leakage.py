@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -13,10 +14,13 @@ from datasets.ingest import ManifestRecord, load_group_manifest, load_manifest, 
 from datasets.pipelines import FFPP_MANIPULATIONS, build_celeb_df_v2_manifest, build_ffpp_c23_manifest
 from datasets.splits import (
     MIN_VIDEOS_PER_CLASS,
+    SMALL_MIN_VIDEOS_PER_CLASS,
     class_ratio_report,
+    main as splits_main,
     read_split_csv,
     split_by_identity,
     validate_min_videos_per_class,
+    verify_no_frame_hash_duplicates,
     verify_no_identity_leakage,
     write_splits,
 )
@@ -222,6 +226,137 @@ class IdentityLeakageTests(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             verify_no_identity_leakage({"train": [rec_a], "val": [rec_b], "test": []})
+
+    def test_video_id_and_sha256_frame_duplicate_leakage_assertions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            frame_a = tmp_path / "frame_a.png"
+            frame_b = tmp_path / "frame_b.png"
+            identical_bytes = b"identical-frame-payload"
+            frame_a.write_bytes(identical_bytes)
+            frame_b.write_bytes(identical_bytes)
+
+            rec_a = ManifestRecord(
+                path=str(frame_a),
+                label=0,
+                label_name="real",
+                identity_id="id_10",
+                target_identity_id="",
+                dataset="FF++_c23",
+                manipulation="original",
+                compression="c23",
+                source="FaceForensics++",
+                license="FF++_research",
+                video_id="vid_10",
+                group_id="grp_10",
+            )
+            rec_b = ManifestRecord(
+                path=str(frame_b),
+                label=1,
+                label_name="fake",
+                identity_id="id_20",
+                target_identity_id="",
+                dataset="FF++_c23",
+                manipulation="Deepfakes",
+                compression="c23",
+                source="FaceForensics++",
+                license="FF++_research",
+                video_id="vid_20",
+                group_id="grp_20",
+            )
+            with self.assertRaises(AssertionError):
+                verify_no_frame_hash_duplicates({"train": [rec_a], "val": [rec_b], "test": []})
+            with self.assertRaises(AssertionError):
+                verify_no_identity_leakage(
+                    {"train": [rec_a], "val": [rec_b], "test": []},
+                    check_frame_hashes=True,
+                )
+
+            rec_dup_vid = ManifestRecord(
+                path=str(tmp_path / "missing_other.png"),
+                label=1,
+                label_name="fake",
+                identity_id="id_30",
+                target_identity_id="",
+                dataset="FF++_c23",
+                manipulation="Deepfakes",
+                compression="c23",
+                source="FaceForensics++",
+                license="FF++_research",
+                video_id="vid_10",
+                group_id="grp_30",
+            )
+            with self.assertRaises(AssertionError):
+                verify_no_identity_leakage({"train": [rec_a], "val": [rec_dup_vid], "test": []})
+
+    def test_small_flag_and_dataset_json_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            records: list[ManifestRecord] = []
+            for pair_idx in range(250):
+                src = f"s_id_{pair_idx * 2:04d}"
+                tgt = f"s_id_{pair_idx * 2 + 1:04d}"
+                grp = f"s_grp_{pair_idx:04d}"
+                for frame_idx in range(2):
+                    records.append(
+                        ManifestRecord(
+                            path=f"real_{pair_idx:04d}_f{frame_idx}.png",
+                            label=0,
+                            label_name="real",
+                            identity_id=src,
+                            target_identity_id="",
+                            dataset="FF++_c23",
+                            manipulation="original",
+                            compression="c23",
+                            source="FaceForensics++",
+                            license="FF++_research",
+                            video_id=f"s_real_{pair_idx:04d}",
+                            group_id=grp,
+                            frame_index=frame_idx,
+                        )
+                    )
+                    records.append(
+                        ManifestRecord(
+                            path=f"fake_{pair_idx:04d}_f{frame_idx}.png",
+                            label=1,
+                            label_name="fake",
+                            identity_id=src,
+                            target_identity_id=tgt,
+                            dataset="FF++_c23",
+                            manipulation="Deepfakes",
+                            compression="c23",
+                            source="FaceForensics++",
+                            license="FF++_research",
+                            video_id=f"s_fake_{pair_idx:04d}",
+                            group_id=grp,
+                            frame_index=frame_idx,
+                        )
+                    )
+
+            manifest_path = tmp_path / "small_manifest.csv"
+            write_group_manifest(records, manifest_path)
+            out_dir = tmp_path / "splits"
+
+            with self.assertRaises(ValueError):
+                splits_main(["--manifest", str(manifest_path), "--out-dir", str(out_dir)])
+
+            rc = splits_main(["--manifest", str(manifest_path), "--out-dir", str(out_dir), "--small"])
+            self.assertEqual(rc, 0)
+
+            ds_split_json = out_dir / "ffpp_c23_split.json"
+            ds_summary_json = out_dir / "ffpp_c23_summary.json"
+            self.assertTrue(ds_split_json.is_file())
+            self.assertTrue(ds_summary_json.is_file())
+
+            summary_data = json.loads(ds_summary_json.read_text(encoding="utf-8"))
+            self.assertTrue(summary_data["small"])
+            self.assertEqual(summary_data["dataset"], "ffpp_c23")
+            for split_name in ("train", "val", "test"):
+                st = summary_data["splits"][split_name]
+                self.assertGreaterEqual(st["real"], SMALL_MIN_VIDEOS_PER_CLASS)
+                self.assertGreaterEqual(st["fake"], SMALL_MIN_VIDEOS_PER_CLASS)
+                self.assertEqual(st["frames"], st["videos"] * 2)
+                self.assertGreater(st["identities"], 0)
 
 
 if __name__ == "__main__":

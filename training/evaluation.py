@@ -111,10 +111,21 @@ def evaluate_baseline(
     if compute_roc and has_both_classes:
         fpr_list, tpr_list, thresholds_list = calculate_roc_curve(all_probabilities, all_labels)
 
+    frame_predictions = [
+        {
+            "video_id": vid,
+            "frame_id": fid,
+            "label": lbl,
+            "score": round(float(prob), 6),
+        }
+        for vid, fid, lbl, prob in zip(all_video_ids, all_frame_ids, all_labels, all_probabilities)
+    ]
+
     return {
         "metrics": metrics,
         "video_metrics": video_metrics,
         "video_predictions": video_predictions,
+        "frame_predictions": frame_predictions,
         "loss": avg_loss,
         "logits": all_logits,
         "probabilities": all_probabilities,

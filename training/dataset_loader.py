@@ -28,8 +28,10 @@ def _resolve_media_path(path_str: str, data_root: Path) -> Path:
         return path
     candidates = [
         data_root / path,
+        data_root / "dummy_data" / path,
         config.BASE_DIR / path,
         config.DATA_DIR / path,
+        config.DATA_DIR / "dummy_data" / path,
         path,
     ]
     for candidate in candidates:
@@ -44,13 +46,18 @@ def _load_or_compute_fft(
     target_w: int,
     spectral_path_str: str,
     use_cached_spectral: bool,
+    data_root: Path | None = None,
 ) -> np.ndarray:
     if use_cached_spectral and spectral_path_str:
-        spec_path = Path(spectral_path_str)
+        spec_path = (
+            _resolve_media_path(spectral_path_str, data_root)
+            if data_root is not None
+            else Path(spectral_path_str)
+        )
         if spec_path.is_file():
-            loaded = np.load(spec_path)
-            if loaded.shape == (target_h, target_w):
-                return np.asarray(loaded, dtype=np.float32)
+            loaded = np.asarray(np.load(spec_path), dtype=np.float32)
+            if loaded.shape == (target_h, target_w) and np.all(np.isfinite(loaded)):
+                return np.clip(loaded, 0.0, 1.0)
 
     if pil_image.size != (target_w, target_h):
         img_for_fft = pil_image.resize((target_w, target_h), Image.Resampling.BILINEAR)
@@ -102,7 +109,11 @@ class DeepfakeDataset(Dataset):
             manipulation = record.manipulation or ("fake" if record.label == 1 else "original")
             identity_id = record.identity_id
             dataset_name = record.dataset
-            video_id = record.video_id or Path(path_str).parent.name
+            video_id = record.video_id or (
+                f"{Path(path_str).parent.name}_{record.identity_id}_lbl{int(record.label)}"
+                if record.identity_id
+                else Path(path_str).parent.name
+            )
             spectral_path_str = record.spectral_path
             frame_id = str(record.frame_index) if record.frame_index >= 0 else Path(path_str).stem
         else:
@@ -111,7 +122,12 @@ class DeepfakeDataset(Dataset):
             manipulation = str(record.get("manipulation", "unknown"))
             identity_id = str(record.get("identity_id", ""))
             dataset_name = str(record.get("dataset", ""))
-            video_id = str(record.get("video_id", "")) or Path(path_str).parent.name
+            raw_vid = str(record.get("video_id", "")).strip()
+            video_id = raw_vid or (
+                f"{Path(path_str).parent.name}_{identity_id}_lbl{int(label_val)}"
+                if identity_id
+                else Path(path_str).parent.name
+            )
             spectral_path_str = str(record.get("spectral_path", ""))
             raw_fid = record.get("frame_index", -1)
             frame_id = str(raw_fid) if isinstance(raw_fid, int) and raw_fid >= 0 else Path(path_str).stem
@@ -146,6 +162,7 @@ class DeepfakeDataset(Dataset):
                 target_w,
                 spectral_path_str,
                 use_cached_spectral=use_cached,
+                data_root=self.data_root,
             )
             fft_t = torch.from_numpy(fft_map).unsqueeze(0).to(dtype=tensor.dtype)
             tensor = torch.cat([tensor, fft_t], dim=0)
@@ -202,7 +219,11 @@ def build_or_load_splits(
             if len(records) < 4:
                 from datasets.dummy import create_dummy_dataset
 
-                dummy_dir = config.DATA_DIR / "dummy_data"
+                dummy_dir = (
+                    (Path(data_root) / "dummy_data")
+                    if data_root is not None
+                    else (config.DATA_DIR / "dummy_data")
+                )
                 dummy_dir.mkdir(parents=True, exist_ok=True)
                 _, dummy_manifest = create_dummy_dataset(
                     dummy_dir,
@@ -276,7 +297,12 @@ def _apply_subset(
         half = target // 2
         picked_reals = reals[:half] if len(reals) >= half else reals
         picked_fakes = fakes[: (target - len(picked_reals))]
-        picked = picked_reals + picked_fakes
+        picked: list[ManifestRecord] = []
+        for idx in range(max(len(picked_reals), len(picked_fakes))):
+            if idx < len(picked_reals):
+                picked.append(picked_reals[idx])
+            if idx < len(picked_fakes):
+                picked.append(picked_fakes[idx])
         if len(picked) < target:
             remaining = [r for r in recs if r not in picked]
             picked.extend(remaining[: (target - len(picked))])
@@ -305,10 +331,12 @@ def get_dataloaders(
             is_train=True,
             image_size=image_size,
         )
+        eff_batch = min(batch_size, len(train_ds))
         loaders["train"] = DataLoader(
             train_ds,
-            batch_size=min(batch_size, len(train_ds)),
+            batch_size=eff_batch,
             shuffle=True,
+            drop_last=(len(train_ds) > eff_batch and len(train_ds) % eff_batch == 1),
             num_workers=num_workers,
             pin_memory=torch.cuda.is_available(),
         )

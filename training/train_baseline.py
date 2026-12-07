@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import sys
 from typing import Any, Sequence
 
 import torch
@@ -36,6 +37,12 @@ from training.metrics import (
     calculate_class_conditional_conformal_thresholds,
     save_baseline_results,
     select_operating_thresholds,
+)
+from training.train_baselines import (
+    SANITY_AFTER_EPOCH,
+    SANITY_CHANCE_TOLERANCE,
+    SanityGateError,
+    is_chance_auc_within_tolerance,
 )
 from utils.seed import set_seed
 
@@ -171,6 +178,17 @@ def train_baseline(args: argparse.Namespace) -> dict[str, Any]:
             best_val_auc = val_auc
             best_epoch = epoch
             best_state_dict = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+
+        if (
+            not getattr(args, "allow_chance_auc", False)
+            and val_loader is not None
+            and epoch > SANITY_AFTER_EPOCH
+            and is_chance_auc_within_tolerance(val_auc)
+        ):
+            raise SanityGateError(
+                f"Sanity gate failed after epoch {SANITY_AFTER_EPOCH} (at epoch {epoch}): validation AUC {val_auc:.4f} "
+                f"is within {SANITY_CHANCE_TOLERANCE:.2f} of 0.50."
+            )
 
     # Load best weights
     model.load_state_dict(best_state_dict)
@@ -353,12 +371,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="cpu", help="Device (cpu or cuda)")
     parser.add_argument("--seed", type=int, default=config.SEED, help="Random seed")
     parser.add_argument("--pretrained", action="store_true", help="Initialize from pretrained weights")
+    parser.add_argument("--allow-chance-auc", action="store_true", help="Bypass SanityGateError")
     return parser.parse_args(argv)
 
 
-def main() -> int:
-    args = parse_args()
-    train_baseline(args)
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    try:
+        train_baseline(args)
+    except SanityGateError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     return 0
 
 

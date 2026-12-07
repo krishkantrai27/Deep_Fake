@@ -8,6 +8,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from unittest.mock import patch
+
 import numpy as np
 from PIL import Image
 import torch
@@ -19,6 +21,8 @@ from training.metrics import aggregate_frame_predictions_by_video, compute_all_m
 from training.train_baselines import (
     ALL_BASELINE_MODELS,
     SanityGateError,
+    is_chance_auc_within_tolerance,
+    main as train_baselines_main,
     run_all_baselines,
     train_single_baseline,
 )
@@ -215,6 +219,80 @@ class Phase2BaselinesTests(unittest.TestCase):
                 parsed = json.loads(result_json.read_text(encoding="utf-8"))
                 self.assertIn("config", parsed)
                 self.assertEqual(parsed["config"]["seed"], 42)
+
+    def test_sanity_gate_fires_after_epoch_3_within_0_05_and_cli_exits_nonzero(self) -> None:
+        self.assertTrue(is_chance_auc_within_tolerance(0.54))
+        self.assertTrue(is_chance_auc_within_tolerance(0.46))
+        self.assertFalse(is_chance_auc_within_tolerance(0.56))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            splits_dir = root / "splits"
+            splits = _create_separable_video_splits(
+                root / "data",
+                num_videos_per_split=4,
+                frames_per_video=2,
+                image_size=64,
+                separable=False,
+            )
+            rng = np.random.default_rng(99)
+            for rec_list in splits.values():
+                for rec in rec_list:
+                    iid_arr = rng.integers(0, 255, size=(64, 64, 3), dtype=np.uint8)
+                    Image.fromarray(iid_arr, mode="RGB").save(rec.path)
+
+            from datasets.splits import write_splits
+
+            write_splits(splits, output_dir=splits_dir)
+
+            with patch(
+                "training.train_baselines.evaluate_baseline",
+                return_value={
+                    "metrics": {"auc": 0.54},
+                    "video_metrics": {"auc": 0.53},
+                    "loss": 0.69,
+                    "probabilities": [0.5, 0.51],
+                    "labels": [0, 1],
+                },
+            ):
+                with self.assertRaises(SanityGateError) as ctx:
+                    train_single_baseline(
+                        "xception",
+                        splits,
+                        epochs=5,
+                        batch_size=4,
+                        seed=42,
+                        device="cpu",
+                        image_size=64,
+                        weights_dir=root / "weights",
+                        results_dir=root / "results",
+                        enforce_sanity_gate=True,
+                    )
+                self.assertIn("after epoch 3", str(ctx.exception))
+
+                exit_code = train_baselines_main(
+                    [
+                        "--splits-dir",
+                        str(splits_dir),
+                        "--data-root",
+                        str(root / "data"),
+                        "--weights-dir",
+                        str(root / "cli_weights"),
+                        "--results-dir",
+                        str(root / "cli_results"),
+                        "--models",
+                        "xception",
+                        "--epochs",
+                        "4",
+                        "--batch-size",
+                        "4",
+                        "--image-size",
+                        "64",
+                        "--min-videos-per-class",
+                        "1",
+                    ]
+                )
+                self.assertEqual(exit_code, 1)
 
 
 if __name__ == "__main__":

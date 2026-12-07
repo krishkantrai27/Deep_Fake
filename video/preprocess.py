@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import logging
 from pathlib import Path
+import shutil
 from typing import Any, Sequence
 
 import cv2
@@ -16,9 +18,17 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import config
+from datasets.ingest import ManifestRecord, load_manifest, write_manifest
 from frequency.fft import fft_channel
 from image.face_aligner import extract_and_align_largest_face
 from video.frame_extractor import sample_uniform_frames
+
+MIN_VALID_FRAMES_DEFAULT = 8
+MAX_CLASS_DROP_RATE_DEFAULT = 0.20
+
+
+class VideoDropRateExceededError(RuntimeError):
+    """Raised when video drop rate for a class exceeds the allowed threshold."""
 
 logging.basicConfig(
     level=logging.INFO,
@@ -75,14 +85,40 @@ def cache_spectral_map(
     *,
     cutoff_ratio: float = 0.15,
     overwrite: bool = False,
+    dtype: Any = np.float32,
 ) -> Path:
-    """Compute and cache a float32 2D-FFT high-pass spectral map as a .npy file."""
+    """Compute and cache a 2D-FFT high-pass spectral map as a .npy file."""
     if spectral_path.is_file() and not overwrite:
         return spectral_path
     spectral_path.parent.mkdir(parents=True, exist_ok=True)
     spectral_map = fft_channel(aligned_face, cutoff_ratio=cutoff_ratio)
-    np.save(spectral_path, spectral_map.astype(np.float32, copy=False))
+    np.save(spectral_path, spectral_map.astype(dtype, copy=False))
     return spectral_path
+
+
+def _read_complete_cache(
+    video_crop_dir: Path,
+    *,
+    cache_spectral: bool,
+    min_valid_frames: int,
+) -> dict[str, Any] | None:
+    marker_path = video_crop_dir / "_cache_complete.json"
+    if not marker_path.is_file():
+        return None
+    try:
+        meta = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    crop_paths = [Path(p) for p in meta.get("crop_paths", [])]
+    spectral_paths = [Path(p) for p in meta.get("spectral_paths", [])]
+    if len(crop_paths) < max(1, min_valid_frames):
+        return None
+    if not all(p.is_file() for p in crop_paths):
+        return None
+    if cache_spectral and (len(spectral_paths) != len(crop_paths) or not all(p.is_file() for p in spectral_paths)):
+        return None
+    return meta
 
 
 def process_single_video(
@@ -96,6 +132,8 @@ def process_single_video(
     cache_spectral: bool = True,
     cutoff_ratio: float = 0.15,
     overwrite: bool = False,
+    spectral_dtype: Any = np.float32,
+    min_valid_frames: int = 0,
 ) -> dict[str, Any]:
     """Sample uniform frames, align largest MTCNN face to 299x299, and cache crops and spectral maps."""
     video_name = video_id or video_path.stem
@@ -104,31 +142,60 @@ def process_single_video(
         "video_name": video_name,
         "frames_sampled": 0,
         "faces_aligned": 0,
+        "frames_skipped": 0,
+        "missed_frame_indices": [],
         "spectral_maps_cached": 0,
         "cache_hits": 0,
+        "video_skipped_resumed": False,
+        "dropped": False,
         "frame_indices": [],
         "crop_paths": [],
         "spectral_paths": [],
         "status": "failed",
     }
 
+    video_crop_dir = output_faces_dir / video_name
+    if not overwrite:
+        cached_meta = _read_complete_cache(
+            video_crop_dir,
+            cache_spectral=cache_spectral,
+            min_valid_frames=min_valid_frames,
+        )
+        if cached_meta is not None:
+            result["frames_sampled"] = int(cached_meta.get("frames_sampled", len(cached_meta["crop_paths"])))
+            result["faces_aligned"] = len(cached_meta["crop_paths"])
+            result["frames_skipped"] = int(cached_meta.get("frames_skipped", 0))
+            result["missed_frame_indices"] = list(cached_meta.get("missed_frame_indices", []))
+            result["spectral_maps_cached"] = len(cached_meta.get("spectral_paths", []))
+            result["cache_hits"] = len(cached_meta["crop_paths"])
+            result["video_skipped_resumed"] = True
+            result["frame_indices"] = list(cached_meta.get("frame_indices", []))
+            result["crop_paths"] = list(cached_meta["crop_paths"])
+            result["spectral_paths"] = list(cached_meta.get("spectral_paths", []))
+            result["status"] = "cached"
+            return result
+
     try:
         frames = sample_uniform_frames(video_path, num_frames=num_frames)
     except Exception as exc:
         logger.warning("Error sampling frames from video %s: %s", video_path, exc)
+        if min_valid_frames > 0:
+            result["dropped"] = True
         return result
 
     result["frames_sampled"] = len(frames)
     if not frames:
         logger.warning("No usable frames decoded from video %s; skipping.", video_path)
+        if min_valid_frames > 0:
+            result["dropped"] = True
         return result
 
-    video_crop_dir = output_faces_dir / video_name
     video_crop_dir.mkdir(parents=True, exist_ok=True)
 
     aligned_crops: list[Path] = []
     cached_spectral: list[Path] = []
     frame_indices: list[int] = []
+    missed_indices: list[int] = []
     cache_hits = 0
 
     for frame_info in frames:
@@ -159,6 +226,9 @@ def process_single_video(
             )
             if aligned_face is not None:
                 aligned_face.save(crop_path, format="PNG")
+            else:
+                logger.warning("No face detected in %s frame %d; skipping frame.", video_name, idx)
+                missed_indices.append(idx)
 
         if aligned_face is not None:
             aligned_crops.append(crop_path)
@@ -169,15 +239,50 @@ def process_single_video(
                     spectral_path,
                     cutoff_ratio=cutoff_ratio,
                     overwrite=overwrite,
+                    dtype=spectral_dtype,
                 )
                 cached_spectral.append(spectral_path)
 
     result["faces_aligned"] = len(aligned_crops)
+    result["frames_skipped"] = len(missed_indices)
+    result["missed_frame_indices"] = missed_indices
     result["spectral_maps_cached"] = len(cached_spectral)
     result["cache_hits"] = cache_hits
     result["frame_indices"] = frame_indices
     result["crop_paths"] = [str(p) for p in aligned_crops]
     result["spectral_paths"] = [str(p) for p in cached_spectral]
+
+    if min_valid_frames > 0 and len(aligned_crops) < min_valid_frames:
+        logger.warning(
+            "Dropping video %s: %d valid aligned frames < minimum %d.",
+            video_name,
+            len(aligned_crops),
+            min_valid_frames,
+        )
+        shutil.rmtree(video_crop_dir, ignore_errors=True)
+        result["dropped"] = True
+        result["crop_paths"] = []
+        result["spectral_paths"] = []
+        result["frame_indices"] = []
+        result["faces_aligned"] = 0
+        result["spectral_maps_cached"] = 0
+        result["status"] = "dropped_too_few_frames"
+        return result
+
+    if aligned_crops:
+        marker = {
+            "video_id": video_name,
+            "frames_sampled": result["frames_sampled"],
+            "frames_skipped": result["frames_skipped"],
+            "missed_frame_indices": missed_indices,
+            "frame_indices": frame_indices,
+            "crop_paths": result["crop_paths"],
+            "spectral_paths": result["spectral_paths"],
+        }
+        (video_crop_dir / "_cache_complete.json").write_text(
+            json.dumps(marker, indent=2),
+            encoding="utf-8",
+        )
     result["status"] = "success" if aligned_crops else "no_faces_detected"
     return result
 
@@ -297,18 +402,154 @@ def discover_or_create_videos(
     return candidate_paths[:subset]
 
 
+def preprocess_manifest_cache(
+    manifest_records: Sequence[ManifestRecord],
+    *,
+    cache_root: str | Path = config.DATA_DIR / "cache",
+    num_frames: int = 16,
+    target_size: int = 299,
+    device: str = config.DEVICE,
+    cutoff_ratio: float = 0.15,
+    min_valid_frames: int = MIN_VALID_FRAMES_DEFAULT,
+    max_class_drop_rate: float = MAX_CLASS_DROP_RATE_DEFAULT,
+    overwrite: bool = False,
+    output_manifest_path: str | Path | None = None,
+) -> tuple[list[ManifestRecord], dict[str, Any]]:
+    """Extract T=16 aligned PNG crops and float16 FFT NPYs under data/cache/<dataset>/<video_id>/."""
+    if not manifest_records:
+        raise ValueError("Manifest contains no video records to preprocess.")
+
+    cache_base = Path(cache_root)
+    cache_base.mkdir(parents=True, exist_ok=True)
+
+    frame_records: list[ManifestRecord] = []
+    class_stats: dict[str, dict[str, Any]] = {
+        "real": {"total": 0, "kept": 0, "dropped": 0, "drop_rate": 0.0},
+        "fake": {"total": 0, "kept": 0, "dropped": 0, "drop_rate": 0.0},
+    }
+    resumed_videos = 0
+    total_frames_skipped = 0
+
+    for rec in manifest_records:
+        cls_key = "real" if rec.label == 0 else "fake"
+        class_stats[cls_key]["total"] += 1
+
+        ds_dir = (rec.dataset or rec.source or "unknown").replace(" ", "_")
+        vid_id = rec.effective_video_id()
+        ds_cache_dir = cache_base / ds_dir
+
+        res = process_single_video(
+            video_path=Path(rec.path),
+            output_faces_dir=ds_cache_dir,
+            num_frames=num_frames,
+            device=device,
+            target_size=target_size,
+            video_id=vid_id,
+            cache_spectral=True,
+            cutoff_ratio=cutoff_ratio,
+            overwrite=overwrite,
+            spectral_dtype=np.float16,
+            min_valid_frames=min_valid_frames,
+        )
+
+        total_frames_skipped += int(res["frames_skipped"])
+        if res["video_skipped_resumed"]:
+            resumed_videos += 1
+
+        if res["dropped"] or int(res["faces_aligned"]) < min_valid_frames:
+            class_stats[cls_key]["dropped"] += 1
+            continue
+
+        class_stats[cls_key]["kept"] += 1
+        for frame_idx, crop_p, spec_p in zip(
+            res["frame_indices"],
+            res["crop_paths"],
+            res["spectral_paths"],
+        ):
+            frame_records.append(
+                replace(
+                    rec,
+                    path=crop_p,
+                    spectral_path=spec_p,
+                    frame_index=int(frame_idx),
+                    video_id=vid_id,
+                    group_id=rec.effective_group_id(),
+                )
+            )
+
+    exceeded: list[str] = []
+    for cls_key in ("real", "fake"):
+        st = class_stats[cls_key]
+        if st["total"] > 0:
+            st["drop_rate"] = st["dropped"] / st["total"]
+        logger.info(
+            "Preprocess drop count [%s]: dropped=%d / total=%d (drop_rate=%.2f%%)",
+            cls_key,
+            st["dropped"],
+            st["total"],
+            st["drop_rate"] * 100.0,
+        )
+        if st["total"] > 0 and st["drop_rate"] > max_class_drop_rate:
+            exceeded.append(
+                f"{cls_key}={st['dropped']}/{st['total']} ({st['drop_rate']:.1%})"
+            )
+
+    if exceeded:
+        raise VideoDropRateExceededError(
+            f"GATE FAILED: Video drop rate exceeded {max_class_drop_rate:.0%} threshold: "
+            + ", ".join(exceeded)
+        )
+
+    if output_manifest_path is not None:
+        write_manifest(frame_records, output_manifest_path)
+
+    summary: dict[str, Any] = {
+        "cache_root": str(cache_base),
+        "num_frames_sampled_per_video": num_frames,
+        "min_valid_frames": min_valid_frames,
+        "max_class_drop_rate": max_class_drop_rate,
+        "resumed_videos_skipped": resumed_videos,
+        "total_frames_skipped_no_face": total_frames_skipped,
+        "total_cached_frames": len(frame_records),
+        "per_class": class_stats,
+        "output_manifest_path": str(output_manifest_path) if output_manifest_path else None,
+    }
+    return frame_records, summary
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Video uniform keyframe sampling and 299x299 MTCNN face alignment.")
+    parser.add_argument("--manifest", type=Path, default=None, help="Input video manifest CSV to preprocess and cache")
+    parser.add_argument("--cache-root", type=Path, default=config.DATA_DIR / "cache", help="Cache directory root")
+    parser.add_argument("--output-manifest", type=Path, default=None, help="Output frame-level manifest CSV")
+    parser.add_argument("--min-valid-frames", type=int, default=MIN_VALID_FRAMES_DEFAULT)
+    parser.add_argument("--max-drop-rate", type=float, default=MAX_CLASS_DROP_RATE_DEFAULT)
     parser.add_argument("--video-dir", type=Path, default=None, help="Directory containing videos")
     parser.add_argument("--subset", type=int, default=20, help="Maximum number of videos to process")
-    parser.add_argument("--num-frames", type=int, default=config.NUM_FRAMES, help="Uniform frames to sample per video")
+    parser.add_argument("--num-frames", type=int, default=16, help="Uniform frames to sample per video")
     parser.add_argument("--device", type=str, default=config.DEVICE, help="Execution device (cpu or cuda)")
-    parser.add_argument("--target-size", type=int, default=config.IMAGE_SIZE, help="Aligned face crop size (default 299)")
+    parser.add_argument("--target-size", type=int, default=299, help="Aligned face crop size (default 299)")
     parser.add_argument("--faces-dir", type=Path, default=config.FACES_DIR, help="Destination directory for cached face crops")
     parser.add_argument("--demo-dir", type=Path, default=config.DEMO_DIR / "crops", help="Destination for demo sample crops")
     parser.add_argument("--no-spectral", action="store_true", help="Skip caching 2D-FFT spectral maps")
     parser.add_argument("--overwrite", action="store_true", help="Overwrite existing cached frames and spectral maps")
     args = parser.parse_args(argv)
+
+    if args.manifest is not None:
+        manifest_records = load_manifest(args.manifest)
+        _, summary = preprocess_manifest_cache(
+            manifest_records,
+            cache_root=args.cache_root,
+            num_frames=args.num_frames,
+            target_size=args.target_size,
+            device=args.device,
+            min_valid_frames=args.min_valid_frames,
+            max_class_drop_rate=args.max_drop_rate,
+            overwrite=args.overwrite,
+            output_manifest_path=args.output_manifest,
+        )
+        print(json.dumps(summary, indent=2))
+        return 0
 
     videos = discover_or_create_videos(args.video_dir, subset=args.subset)
     summary = run_preprocessing_pipeline(

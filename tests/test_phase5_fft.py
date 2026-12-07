@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -205,6 +206,7 @@ class DemoSpectrumTests(unittest.TestCase):
 
 class AblationRunContractTests(unittest.TestCase):
     def test_ablation_script_produces_valid_json(self):
+        repo_root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp_dir:
             out_file = Path(tmp_dir) / "test_ablation.json"
             args = argparse.Namespace(
@@ -216,11 +218,14 @@ class AblationRunContractTests(unittest.TestCase):
                 seed=42,
                 device="cpu",
                 pretrained=False,
-                splits_dir=str(config.SPLITS_DIR),
-                data_root=str(config.BASE_DIR),
+                splits_dir=str(repo_root / "splits"),
+                data_root=str(repo_root),
                 output=str(out_file),
             )
-            results = run_ablation(args)
+            with patch.object(config, "BASE_DIR", Path(tmp_dir)):
+                results = run_ablation(args)
+
+            self.assertTrue((Path(tmp_dir) / "weights" / "fft_fusion_xception.json").is_file())
 
             self.assertTrue(out_file.is_file())
             self.assertIn("rgb_baseline", results)

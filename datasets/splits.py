@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from dataclasses import asdict
+import hashlib
 import json
 import logging
 from pathlib import Path
 import random
+import re
 from typing import Any, Mapping, Sequence
 
 import config
@@ -16,6 +19,7 @@ from datasets.ingest import ManifestRecord, load_manifest, write_manifest
 logger = logging.getLogger(__name__)
 
 MIN_VIDEOS_PER_CLASS = 100
+SMALL_MIN_VIDEOS_PER_CLASS = 20
 
 
 class _DisjointSet:
@@ -76,6 +80,7 @@ def split_by_identity(
     test_ratio: float = 0.1,
     seed: int = config.SEED,
     min_videos_per_class: int | None = None,
+    check_frame_hashes: bool = False,
 ) -> dict[str, list[ManifestRecord]]:
     """Split records into train/val/test with zero identity or group overlap across splits."""
     if not records:
@@ -128,15 +133,79 @@ def split_by_identity(
         split_real[best_split] += c_real
         split_fake[best_split] += c_fake
 
-    verify_no_identity_leakage(splits)
+    verify_no_identity_leakage(splits, check_frame_hashes=check_frame_hashes)
     if min_videos_per_class is not None:
         validate_min_videos_per_class(splits, min_videos_per_class=min_videos_per_class)
 
     return splits
 
 
-def verify_no_identity_leakage(splits: Mapping[str, Sequence[ManifestRecord]]) -> None:
-    """Assert zero overlap of identities, group IDs, or video IDs across splits."""
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _dataset_slug(raw_name: str) -> str:
+    cleaned = raw_name.strip().lower().replace("+", "p")
+    slug = re.sub(r"[^a-z0-9]+", "_", cleaned).strip("_")
+    return slug or "dataset"
+
+
+def _infer_dataset_slug(splits: Mapping[str, Sequence[ManifestRecord]], dataset_name: str | None) -> str:
+    if dataset_name:
+        return _dataset_slug(dataset_name)
+    for records in splits.values():
+        if records:
+            ds = records[0].dataset or records[0].source
+            if ds:
+                return _dataset_slug(ds)
+    return "dataset"
+
+
+def verify_no_frame_hash_duplicates(
+    splits: Mapping[str, Sequence[ManifestRecord]],
+    *,
+    data_root: Path | None = None,
+) -> dict[str, set[str]]:
+    """Assert zero SHA-256 duplicate frame files across splits."""
+    hashes_by_split: dict[str, set[str]] = {}
+    file_cache: dict[Path, str] = {}
+
+    for split_name, records in splits.items():
+        split_hashes: set[str] = set()
+        for rec in records:
+            raw_path = Path(rec.path)
+            resolved = raw_path if raw_path.is_file() else (data_root / raw_path if data_root is not None else raw_path)
+            if not resolved.is_file():
+                continue
+            resolved = resolved.resolve()
+            if resolved not in file_cache:
+                file_cache[resolved] = _sha256_file(resolved)
+            split_hashes.add(file_cache[resolved])
+        hashes_by_split[split_name] = split_hashes
+
+    split_names = list(hashes_by_split)
+    for i in range(len(split_names)):
+        for j in range(i + 1, len(split_names)):
+            a, b = split_names[i], split_names[j]
+            overlap = hashes_by_split[a].intersection(hashes_by_split[b])
+            if overlap:
+                raise AssertionError(
+                    f"Frame SHA-256 duplicate leakage between {a!r} and {b!r}: {sorted(overlap)[:5]}"
+                )
+    return hashes_by_split
+
+
+def verify_no_identity_leakage(
+    splits: Mapping[str, Sequence[ManifestRecord]],
+    *,
+    data_root: Path | None = None,
+    check_frame_hashes: bool = False,
+) -> None:
+    """Assert zero overlap of identities, group IDs, video IDs, or frame SHA-256 hashes across splits."""
     identities_by_split: dict[str, set[str]] = {}
     groups_by_split: dict[str, set[str]] = {}
     videos_by_split: dict[str, set[str]] = {}
@@ -148,7 +217,7 @@ def verify_no_identity_leakage(splits: Mapping[str, Sequence[ManifestRecord]]) -
             rec.group_id for rec in records if rec.group_id
         }
         videos_by_split[split_name] = {
-            rec.video_id for rec in records if rec.video_id
+            rec.effective_video_id() for rec in records if rec.video_id or rec.path
         }
 
     split_names = list(identities_by_split)
@@ -170,6 +239,9 @@ def verify_no_identity_leakage(splits: Mapping[str, Sequence[ManifestRecord]]) -
                 raise AssertionError(
                     f"Video leakage between {a!r} and {b!r}: {sorted(vid_overlap)[:5]}"
                 )
+
+    if check_frame_hashes:
+        verify_no_frame_hash_duplicates(splits, data_root=data_root)
 
 
 def count_videos_and_frames(records: Sequence[ManifestRecord]) -> dict[str, Any]:
@@ -292,9 +364,15 @@ def write_splits(
     splits: Mapping[str, Sequence[ManifestRecord]],
     output_dir: str | Path = config.SPLITS_DIR,
     min_videos_per_class: int | None = None,
+    *,
+    dataset_name: str | None = None,
+    small: bool = False,
+    seed: int = config.SEED,
+    data_root: Path | None = None,
+    check_frame_hashes: bool = False,
 ) -> dict[str, Path]:
-    """Write train.csv, val.csv, test.csv, and split_summary.json to output_dir."""
-    verify_no_identity_leakage(splits)
+    """Write split CSVs, <dataset>_split.json, <dataset>_summary.json, and split_summary.json."""
+    verify_no_identity_leakage(splits, data_root=data_root, check_frame_hashes=check_frame_hashes)
     if min_videos_per_class is not None:
         validate_min_videos_per_class(splits, min_videos_per_class=min_videos_per_class)
 
@@ -303,8 +381,46 @@ def write_splits(
     written: dict[str, Path] = {}
     for split_name, records in splits.items():
         written[split_name] = write_manifest(records, out / f"{split_name}.csv")
+
     report = class_ratio_report(splits)
     log_split_counts(report)
+
+    ds_slug = _infer_dataset_slug(splits, dataset_name)
+    dataset_split_payload = {
+        "dataset": ds_slug,
+        "small": small,
+        "seed": seed,
+        "splits": {
+            split_name: [asdict(rec) for rec in records]
+            for split_name, records in splits.items()
+        },
+    }
+    dataset_split_path = out / f"{ds_slug}_split.json"
+    dataset_split_path.write_text(json.dumps(dataset_split_payload, indent=2), encoding="utf-8")
+    written["dataset_split"] = dataset_split_path
+
+    dataset_summary_payload: dict[str, Any] = {
+        "dataset": ds_slug,
+        "small": small,
+        "seed": seed,
+        "splits": {},
+    }
+    for split_name, stats in report.items():
+        dataset_summary_payload["splits"][split_name] = {
+            "videos": stats["videos_total"],
+            "frames": stats["frames_total"],
+            "real": stats["videos_real"],
+            "fake": stats["videos_fake"],
+            "frames_real": stats["frames_real"],
+            "frames_fake": stats["frames_fake"],
+            "identities": stats["unique_identities"],
+            "groups": stats["unique_groups"],
+        }
+
+    dataset_summary_path = out / f"{ds_slug}_summary.json"
+    dataset_summary_path.write_text(json.dumps(dataset_summary_payload, indent=2), encoding="utf-8")
+    written["dataset_summary"] = dataset_summary_path
+
     summary_path = out / "split_summary.json"
     summary_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     written["summary"] = summary_path
@@ -319,17 +435,29 @@ def read_split_csv(split_csv: str | Path) -> list[ManifestRecord]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate identity-disjoint 80/10/10 splits.")
     parser.add_argument("--manifest", type=Path, required=True, help="Path to dataset manifest CSV")
+    parser.add_argument("--dataset", type=str, default=None, help="Dataset name prefix for JSON outputs")
     parser.add_argument("--data-root", type=Path, default=None, help="Optional root to verify files")
     parser.add_argument("--verify-files", action="store_true", help="Verify media files exist on disk")
     parser.add_argument("--out-dir", type=Path, default=config.SPLITS_DIR, help="Output splits directory")
     parser.add_argument("--seed", type=int, default=config.SEED, help="Random seed")
     parser.add_argument(
+        "--small",
+        action="store_true",
+        help="Lower minimum videos per class per split from 100 to 20 for debugging runs",
+    )
+    parser.add_argument(
         "--min-videos-per-class",
         type=int,
-        default=MIN_VIDEOS_PER_CLASS,
-        help="Minimum videos per class required in every split",
+        default=None,
+        help="Minimum videos per class required in every split (default 100, or 20 with --small)",
     )
     args = parser.parse_args(argv)
+
+    min_videos = (
+        SMALL_MIN_VIDEOS_PER_CLASS
+        if args.small
+        else (args.min_videos_per_class if args.min_videos_per_class is not None else MIN_VIDEOS_PER_CLASS)
+    )
 
     records = load_manifest(
         args.manifest,
@@ -339,15 +467,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     splits = split_by_identity(
         records,
         seed=args.seed,
-        min_videos_per_class=args.min_videos_per_class,
+        min_videos_per_class=min_videos,
+        check_frame_hashes=True,
     )
     written = write_splits(
         splits,
         output_dir=args.out_dir,
-        min_videos_per_class=args.min_videos_per_class,
+        min_videos_per_class=min_videos,
+        dataset_name=args.dataset,
+        small=args.small,
+        seed=args.seed,
+        data_root=args.data_root,
+        check_frame_hashes=True,
     )
     report = class_ratio_report(splits)
-    print(json.dumps({"written": {k: str(v) for k, v in written.items()}, "report": report}, indent=2))
+    print(json.dumps({"written": {k: str(v) for k, v in written.items()}, "report": report, "small": args.small}, indent=2))
     return 0
 
 
