@@ -267,7 +267,7 @@ class TestDemoOverlaysGeneration:
         demo_dir = tmp_path / "gradcam_test"
         manifest = generate_demo_gradcam_overlays(
             output_dir=str(demo_dir),
-            test_csv="splits/test.csv",
+            test_csv="tests/fixtures/splits/test.csv",
             weights_path="weights/hybrid.pth",
             device="cpu",
         )

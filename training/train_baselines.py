@@ -21,6 +21,7 @@ from datasets.sequence import get_sequence_dataloaders
 from datasets.splits import validate_min_videos_per_class, verify_no_identity_leakage
 from models import MODEL_REGISTRY, create_detector_model, default_sequence_length, get_model_spec
 from training.dataset_loader import get_dataloaders
+from training.diagnostics import diagnose_chance_baseline
 from training.evaluation import evaluate_baseline
 from training.losses import compute_pos_weight, get_weighted_bce_loss
 from training.metrics import (
@@ -168,6 +169,7 @@ def train_single_baseline(
     early_stopping_patience: int | None = None,
     early_stopping_min_delta: float = 1e-4,
     n_bootstrap: int = 1000,
+    frame_preds_csv_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Train and evaluate one model under reproducible seed, config, and artifact logging."""
     spec = get_model_spec(model_name)
@@ -297,6 +299,23 @@ def train_single_baseline(
             and is_chance_auc_within_tolerance(val_epoch_frame_auc)
         ):
             diagnostics = diagnose_chance_auc(model_name, val_eval_epoch, train_losses, splits)
+            ordered_diagnostics = diagnose_chance_baseline(
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                criterion=criterion,
+                train_loader=train_loader,
+                val_loader=val_loader,
+                splits=splits,
+                val_eval=val_eval_epoch,
+                train_losses=train_losses,
+                device=torch_device,
+                data_root=data_root,
+            )
+            diagnostics["ordered_diagnostics"] = ordered_diagnostics
+            diag_path = Path(results_dir) / f"{artifact_stem}_diagnostics.json"
+            diag_path.parent.mkdir(parents=True, exist_ok=True)
+            diag_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
             raise SanityGateError(
                 f"Sanity gate failed after epoch {SANITY_AFTER_EPOCH} (at epoch {epoch}) for {model_name}: "
                 f"validation AUC within {SANITY_CHANCE_TOLERANCE:.2f} of 0.50 "
@@ -367,11 +386,25 @@ def train_single_baseline(
         max(val_frame_auc, val_video_auc) > 0.50 + 1e-4
         and not (epochs > SANITY_AFTER_EPOCH and within_chance_band)
     )
-    diagnostics = (
-        None
-        if sanity_passed
-        else diagnose_chance_auc(model_name, val_eval, train_losses, splits)
-    )
+    diagnostics: dict[str, Any] | None = None
+    if not sanity_passed:
+        diagnostics = diagnose_chance_auc(model_name, val_eval, train_losses, splits)
+        diagnostics["ordered_diagnostics"] = diagnose_chance_baseline(
+            model=model,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            criterion=criterion,
+            train_loader=train_loader,
+            val_loader=val_loader,
+            splits=splits,
+            val_eval=val_eval,
+            train_losses=train_losses,
+            device=torch_device,
+            data_root=data_root,
+        )
+        diag_path = Path(results_dir) / f"{artifact_stem}_diagnostics.json"
+        diag_path.parent.mkdir(parents=True, exist_ok=True)
+        diag_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
 
     git_commit_hash = _git_commit_hash()
     run_config = {
@@ -430,6 +463,17 @@ def train_single_baseline(
         test_eval.get("frame_predictions", []),
         pred_dir / f"{artifact_stem}_test_frame_predictions.csv",
     )
+    preds_map: dict[str, str] = {
+        "val": str(val_pred_csv),
+        "test": str(test_pred_csv),
+        "test_frames": str(test_frame_pred_csv),
+    }
+    if frame_preds_csv_path is not None:
+        canonical_frame_csv = save_frame_predictions_csv(
+            test_eval.get("frame_predictions", []),
+            frame_preds_csv_path,
+        )
+        preds_map["preds_baseline"] = str(canonical_frame_csv)
 
     config_json_path = r_dir / f"{artifact_stem}_config.json"
     config_json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -456,11 +500,7 @@ def train_single_baseline(
         "test_video_metrics": test_video_metrics,
         "frame_metrics": test_frame_metrics,
         "video_metrics": test_video_metrics,
-        "predictions_csv": {
-            "val": str(val_pred_csv),
-            "test": str(test_pred_csv),
-            "test_frames": str(test_frame_pred_csv),
-        },
+        "predictions_csv": preds_map,
         "sanity_gate": {
             "passed": sanity_passed,
             "val_frame_auc": val_frame_auc,

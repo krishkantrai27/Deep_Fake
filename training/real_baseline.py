@@ -150,6 +150,7 @@ def run_real_baseline_xception(
     min_val_auc: float = GATE3_MIN_VAL_AUC,
     overfit_passed: bool | None = None,
     artifact_tag: str = "real_baseline_xception",
+    write_canonical_baseline: bool = True,
 ) -> dict[str, Any]:
     """Train Xception RGB with validation-AUC early stopping and held-out test bootstrap CIs."""
     min_videos = SMALL_MIN_VIDEOS_PER_CLASS if small else MIN_VIDEOS_PER_CLASS
@@ -165,6 +166,7 @@ def run_real_baseline_xception(
         check_frame_hashes=True,
     )
 
+    canonical_preds_csv = Path(results_dir) / "preds_baseline.csv" if write_canonical_baseline else None
     payload = train_single_baseline(
         "xception",
         splits,
@@ -184,6 +186,7 @@ def run_real_baseline_xception(
         artifact_tag=artifact_tag,
         early_stopping_patience=patience,
         n_bootstrap=n_bootstrap,
+        frame_preds_csv_path=canonical_preds_csv,
     )
 
     video_m = payload.get("video_metrics", {})
@@ -216,6 +219,9 @@ def run_real_baseline_xception(
 
     out_json = Path(results_dir) / f"{artifact_tag}.json"
     out_json.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
+    if write_canonical_baseline and artifact_tag != "baseline":
+        baseline_json = Path(results_dir) / "baseline.json"
+        baseline_json.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
 
     if enforce_gate_3 and not gate_3["passed"]:
         raise Gate3FailedError(

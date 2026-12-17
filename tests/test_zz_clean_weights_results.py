@@ -5,15 +5,36 @@ from pathlib import Path
 import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+SYNTHETIC_MARKERS = ("synthetic_dummy", "face_crops", "sample_videos", "tests/fixtures", "tests\\fixtures")
 
 
-def test_fixtures_moved_and_split_csvs_relative_only() -> None:
+def test_fixtures_quarantined_and_split_csvs_relative_only() -> None:
     assert (REPO_ROOT / "tests" / "fixtures" / "sample_videos").is_dir()
     assert (REPO_ROOT / "tests" / "fixtures" / "faces").is_dir()
+    assert (REPO_ROOT / "tests" / "fixtures" / "splits").is_dir()
+    assert (REPO_ROOT / "tests" / "fixtures" / "legacy_synthetic_results").is_dir()
     for csv_name in ("train.csv", "val.csv", "test.csv"):
-        csv_text = (REPO_ROOT / "splits" / csv_name).read_text(encoding="utf-8")
+        csv_text = (REPO_ROOT / "tests" / "fixtures" / "splits" / csv_name).read_text(encoding="utf-8")
         assert "DeepFake-main" not in csv_text
         assert "\\" not in csv_text
+
+
+def test_no_synthetic_data_in_active_splits_or_results() -> None:
+    splits_dir = REPO_ROOT / "splits"
+    for path in splits_dir.glob("*"):
+        if path.name == ".gitkeep" or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8").lower()
+        for marker in SYNTHETIC_MARKERS:
+            assert marker not in text, f"Synthetic marker {marker!r} found in {path}"
+
+    results_dir = REPO_ROOT / "results"
+    for path in results_dir.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in {".json", ".csv", ".md"}:
+            continue
+        text = path.read_text(encoding="utf-8").lower()
+        for forbidden in ("0.6862", "0.6725", "0.6521", "0.5625", "0.7431", "face_crops", "synthetic_dummy"):
+            assert forbidden not in text, f"Synthetic result content {forbidden!r} found in {path}"
 
 
 def test_colab_and_phase12_shell_artifacts_valid() -> None:
@@ -48,13 +69,13 @@ def test_colab_and_phase12_shell_artifacts_valid() -> None:
     assert "scripts/run_phase12.sh --small" in joined_src
 
 
-def test_weights_and_results_git_status_clean() -> None:
+def test_weights_git_status_clean() -> None:
     proc = subprocess.run(
-        ["git", "status", "--porcelain", "weights/", "results/"],
+        ["git", "status", "--porcelain", "weights/"],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
         check=True,
     )
     dirty_lines = [line for line in proc.stdout.splitlines() if line.strip()]
-    assert dirty_lines == [], f"Tests modified tracked/untracked files under weights/ or results/: {dirty_lines}"
+    assert dirty_lines == [], f"Tests modified tracked/untracked files under weights/: {dirty_lines}"

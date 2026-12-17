@@ -13,25 +13,25 @@ from app.services.xception_detector import detect_largest_face_crop
 
 logger = logging.getLogger(__name__)
 
-_MTCNN_INSTANCE = None
+_MTCNN_INSTANCES: dict[str, Any] = {}
 
 
 def get_mtcnn_detector(device: str = "cpu"):
     """Lazy initialization of MTCNN face detector."""
-    global _MTCNN_INSTANCE
-    if _MTCNN_INSTANCE is None:
+    key = str(device)
+    if key not in _MTCNN_INSTANCES:
         try:
             from facenet_pytorch import MTCNN
-            _MTCNN_INSTANCE = MTCNN(
+            _MTCNN_INSTANCES[key] = MTCNN(
                 keep_all=True,
-                device=device,
+                device=key,
                 post_process=False,
                 select_largest=False,
             )
         except Exception as exc:
-            logger.warning(f"Could not initialize MTCNN on device {device}: {exc}")
+            logger.warning(f"Could not initialize MTCNN on device {key}: {exc}")
             return None
-    return _MTCNN_INSTANCE
+    return _MTCNN_INSTANCES[key]
 
 
 def detect_faces_mtcnn(

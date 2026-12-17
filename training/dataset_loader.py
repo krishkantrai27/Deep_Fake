@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -231,7 +232,11 @@ def build_or_load_splits(
                     seed=seed,
                     image_size=config.IMAGE_SIZE,
                 )
-                records = load_manifest(dummy_manifest, data_root=dummy_dir)
+                raw_dummy_records = load_manifest(dummy_manifest, data_root=dummy_dir)
+                records = [
+                    replace(rec, path=str((dummy_dir / rec.path).resolve()))
+                    for rec in raw_dummy_records
+                ]
 
         splits = split_by_identity(records, seed=seed)
         write_splits(splits, output_dir=splits_path)

@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 import config
-from datasets.ingest import ManifestRecord, load_manifest, write_manifest
+from datasets.ingest import ManifestRecord, derive_safe_video_id, load_manifest, write_manifest
 from frequency.fft import fft_channel
 from image.face_aligner import extract_and_align_largest_face
 from video.frame_extractor import sample_uniform_frames
@@ -406,6 +406,7 @@ def preprocess_manifest_cache(
     manifest_records: Sequence[ManifestRecord],
     *,
     cache_root: str | Path = config.DATA_DIR / "cache",
+    data_root: str | Path | None = None,
     num_frames: int = 16,
     target_size: int = 299,
     device: str = config.DEVICE,
@@ -421,6 +422,7 @@ def preprocess_manifest_cache(
 
     cache_base = Path(cache_root)
     cache_base.mkdir(parents=True, exist_ok=True)
+    root_base = Path(data_root) if data_root is not None else config.BASE_DIR
 
     frame_records: list[ManifestRecord] = []
     class_stats: dict[str, dict[str, Any]] = {
@@ -435,11 +437,21 @@ def preprocess_manifest_cache(
         class_stats[cls_key]["total"] += 1
 
         ds_dir = (rec.dataset or rec.source or "unknown").replace(" ", "_")
-        vid_id = rec.effective_video_id()
+        raw_vid = (rec.video_id or "").strip()
+        if not raw_vid or "/" in raw_vid or "\\" in raw_vid or ":" in raw_vid:
+            vid_id = derive_safe_video_id(rec.path)
+        else:
+            vid_id = raw_vid
         ds_cache_dir = cache_base / ds_dir
 
+        raw_video_path = Path(rec.path)
+        if not raw_video_path.is_file() and not raw_video_path.is_absolute():
+            candidate = root_base / raw_video_path
+            if candidate.is_file():
+                raw_video_path = candidate
+
         res = process_single_video(
-            video_path=Path(rec.path),
+            video_path=raw_video_path,
             output_faces_dir=ds_cache_dir,
             num_frames=num_frames,
             device=device,
@@ -520,6 +532,7 @@ def preprocess_manifest_cache(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Video uniform keyframe sampling and 299x299 MTCNN face alignment.")
     parser.add_argument("--manifest", type=Path, default=None, help="Input video manifest CSV to preprocess and cache")
+    parser.add_argument("--data-root", type=Path, default=None, help="Optional root for relative paths in manifest")
     parser.add_argument("--cache-root", type=Path, default=config.DATA_DIR / "cache", help="Cache directory root")
     parser.add_argument("--output-manifest", type=Path, default=None, help="Output frame-level manifest CSV")
     parser.add_argument("--min-valid-frames", type=int, default=MIN_VALID_FRAMES_DEFAULT)
@@ -540,6 +553,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _, summary = preprocess_manifest_cache(
             manifest_records,
             cache_root=args.cache_root,
+            data_root=args.data_root,
             num_frames=args.num_frames,
             target_size=args.target_size,
             device=args.device,

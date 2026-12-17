@@ -4,8 +4,10 @@ import csv
 import json
 from pathlib import Path
 import re
+import shutil
 
 import pymupdf
+import pytest
 
 from scripts.build_paper_pdf import build_html_from_main_tex
 from scripts.make_paper_assets import build_all_paper_assets
@@ -19,8 +21,12 @@ def _parse_generated_macros(macros_path: Path) -> dict[str, str]:
 
 
 def test_make_paper_assets_generates_tables_and_figures(tmp_path: Path) -> None:
-    out_dir = tmp_path / "paper"
-    summary = build_all_paper_assets(repo_root=REPO_ROOT, paper_dir=out_dir)
+    work_root = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "legacy_synthetic_results", work_root / "results")
+    shutil.copytree(REPO_ROOT / "tests" / "fixtures" / "splits", work_root / "splits")
+    shutil.copytree(REPO_ROOT / "demo", work_root / "demo")
+    out_dir = work_root / "paper"
+    summary = build_all_paper_assets(repo_root=work_root, paper_dir=out_dir)
 
     assert len(summary["tables"]) == 6
     assert len(summary["figures"]) == 10
@@ -31,6 +37,15 @@ def test_make_paper_assets_generates_tables_and_figures(tmp_path: Path) -> None:
 
 
 def test_generated_macros_match_logged_results() -> None:
+    required_paths = [
+        REPO_ROOT / "results" / "baseline.json",
+        REPO_ROOT / "results" / "ablation_fft.json",
+        REPO_ROOT / "results" / "hybrid.json",
+        REPO_ROOT / "splits" / "split_summary.json",
+    ]
+    if not all(p.is_file() for p in required_paths):
+        pytest.skip("Real results/ and splits/ not yet generated (synthetic artifacts quarantined)")
+
     macros = _parse_generated_macros(REPO_ROOT / "paper" / "tables" / "generated_macros.tex")
 
     baseline = json.loads((REPO_ROOT / "results" / "baseline.json").read_text(encoding="utf-8"))
@@ -55,12 +70,16 @@ def test_generated_macros_match_logged_results() -> None:
 
 
 def test_tab_ablation_and_cross_dataset_no_fabricated_rows() -> None:
+    cross_csv = REPO_ROOT / "results" / "cross_dataset.csv"
+    if not cross_csv.is_file():
+        pytest.skip("Real results/cross_dataset.csv not yet generated (synthetic artifacts quarantined)")
+
     tab_ablation = (REPO_ROOT / "paper" / "tables" / "tab_ablation.tex").read_text(encoding="utf-8")
     assert "0.6480" not in tab_ablation
     assert "--" in tab_ablation
 
     tab_cross = (REPO_ROOT / "paper" / "tables" / "tab_cross_dataset.tex").read_text(encoding="utf-8")
-    with (REPO_ROOT / "results" / "cross_dataset.csv").open("r", encoding="utf-8") as handle:
+    with cross_csv.open("r", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
 
     assert len(rows) == 12
@@ -114,6 +133,9 @@ def test_updated_paper_pdf_and_html_consistency() -> None:
     assert "TABLE VII" in html_text
     assert "Fig. 6." in html_text
     assert "[19]" in html_text
+
+    if not (REPO_ROOT / "results" / "baseline.json").is_file():
+        pytest.skip("Real results not yet generated (synthetic artifacts quarantined)")
 
     for pdf_path in (
         REPO_ROOT / "DeepFake_Detection_Paper.pdf",

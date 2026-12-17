@@ -10,12 +10,14 @@ import pytest
 
 from datasets.ingest import ManifestRecord
 from datasets.splits import split_by_identity, write_splits
+from training.diagnostics import DIAGNOSTIC_ORDER
 from training.real_baseline import (
     Gate3FailedError,
     assert_non_synthetic_splits,
     evaluate_gate_3,
     run_real_baseline_xception,
 )
+from training.train_baselines import SanityGateError
 
 
 def test_assert_non_synthetic_splits_rejects_synthetic_fixtures() -> None:
@@ -102,11 +104,21 @@ def test_real_baseline_xception_runner_outputs_ci_brier_and_frame_csv(tmp_path: 
     )
 
     out_json = results_dir / "real_baseline_xception.json"
+    baseline_json = results_dir / "baseline.json"
+    preds_baseline_csv = results_dir / "preds_baseline.csv"
     cfg_json = results_dir / "real_baseline_xception_config.json"
     ckpt_file = weights_dir / "real_baseline_xception.pth"
     assert out_json.is_file()
+    assert baseline_json.is_file()
+    assert preds_baseline_csv.is_file()
     assert cfg_json.is_file()
     assert ckpt_file.is_file()
+
+    with preds_baseline_csv.open("r", encoding="utf-8") as handle:
+        pb_reader = csv.DictReader(handle)
+        assert pb_reader.fieldnames == ["video_id", "frame_id", "label", "score"]
+        pb_rows = list(pb_reader)
+    assert len(pb_rows) > 0
 
     saved = json.loads(out_json.read_text(encoding="utf-8"))
     assert saved["seed"] == 42
@@ -192,3 +204,75 @@ def test_gate_3_diagnoses_generalization_or_data_and_fails_loudly() -> None:
     assert gate3["dataset_sizes"]["val"]["videos_total"] == 2
     assert "overfit_test_checks_a_through_g_passed" in gate3["checks_verified"]
     assert Gate3FailedError.__name__ == "Gate3FailedError"
+
+
+def test_chance_auc_runs_ordered_eight_step_diagnostics(tmp_path: Path) -> None:
+    img_root = tmp_path / "cache" / "dfdc_probe"
+    img_root.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(123)
+
+    records: list[ManifestRecord] = []
+    for vid_idx in range(420):
+        ident = f"probe_actor_{vid_idx:04d}"
+        is_fake = vid_idx % 2
+        vid = f"probe_vid_{vid_idx:04d}"
+        for f_idx in range(1):
+            arr = rng.integers(90, 160, size=(32, 32, 3), dtype=np.uint8)
+            arr[0, 0, 0] = vid_idx & 0xFF
+            arr[0, 1, 0] = (vid_idx >> 8) & 0xFF
+            arr[0, 2, 0] = f_idx
+            p = img_root / f"{vid}_{f_idx}.png"
+            Image.fromarray(arr, mode="RGB").save(p)
+            records.append(
+                ManifestRecord(
+                    path=str(p),
+                    label=is_fake,
+                    label_name="fake" if is_fake else "real",
+                    identity_id=ident,
+                    target_identity_id="",
+                    dataset="DFDC",
+                    manipulation="DFDC_synthesis" if is_fake else "DFDC_real",
+                    compression="variable",
+                    source="DFDC",
+                    license="DFDC_terms",
+                    video_id=vid,
+                    group_id=f"grp_{ident}",
+                    frame_index=f_idx,
+                )
+            )
+
+    splits_dir = tmp_path / "splits"
+    splits = split_by_identity(records, seed=42, min_videos_per_class=20)
+    write_splits(splits, output_dir=splits_dir, small=True)
+
+    results_dir = tmp_path / "results"
+    weights_dir = tmp_path / "weights"
+    with pytest.raises(SanityGateError):
+        run_real_baseline_xception(
+            splits_dir=splits_dir,
+            data_root=tmp_path,
+            weights_dir=weights_dir,
+            results_dir=results_dir,
+            small=True,
+            epochs=4,
+            batch_size=32,
+            lr=1e-4,
+            weight_decay=1e-5,
+            seed=42,
+            device="cpu",
+            image_size=32,
+            pretrained=False,
+            patience=5,
+            n_bootstrap=50,
+            enforce_sanity_gate=True,
+        )
+
+    diag_file = results_dir / "real_baseline_xception_diagnostics.json"
+    assert diag_file.is_file()
+    diag_data = json.loads(diag_file.read_text(encoding="utf-8"))
+    ordered = diag_data["ordered_diagnostics"]
+    assert tuple(ordered["order"]) == DIAGNOSTIC_ORDER
+    assert [c["name"] for c in ordered["checks"]] == list(DIAGNOSTIC_ORDER)
+    for item in ordered["checks"]:
+        assert isinstance(item["passed"], bool)
+        assert isinstance(item["finding"], str) and len(item["finding"]) > 0

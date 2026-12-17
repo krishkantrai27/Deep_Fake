@@ -245,26 +245,41 @@ def verify_no_identity_leakage(
 
 
 def count_videos_and_frames(records: Sequence[ManifestRecord]) -> dict[str, Any]:
-    """Compute real/fake video counts, frame counts, and per-manipulation breakdown."""
+    """Compute real/fake video counts, frame counts, per-manipulation, and per-source breakdown."""
     video_labels: dict[str, int] = {}
     video_manips: dict[str, str] = {}
     frames_real = 0
     frames_fake = 0
     per_manip_frames: dict[str, int] = defaultdict(int)
     per_manip_videos: dict[str, int] = defaultdict(int)
+    per_source_videos: dict[str, dict[str, int]] = {}
+    per_source_frames: dict[str, dict[str, int]] = {}
 
     for rec in records:
         vid = rec.effective_video_id()
+        src = (rec.source or rec.dataset or "unknown").strip() or "unknown"
+        cls_key = "fake" if rec.label == 1 else "real"
+
+        if src not in per_source_videos:
+            per_source_videos[src] = {"real": 0, "fake": 0, "total": 0}
+        if src not in per_source_frames:
+            per_source_frames[src] = {"real": 0, "fake": 0, "total": 0}
+
         if vid not in video_labels:
             video_labels[vid] = rec.label
             manip = rec.manipulation or ("fake" if rec.label == 1 else "original")
             video_manips[vid] = manip
             per_manip_videos[manip] += 1
+            per_source_videos[src][cls_key] += 1
+            per_source_videos[src]["total"] += 1
+
         if rec.label == 1:
             frames_fake += 1
         else:
             frames_real += 1
         per_manip_frames[rec.manipulation or ("fake" if rec.label == 1 else "original")] += 1
+        per_source_frames[src][cls_key] += 1
+        per_source_frames[src]["total"] += 1
 
     videos_fake = sum(1 for lbl in video_labels.values() if lbl == 1)
     videos_real = len(video_labels) - videos_fake
@@ -282,6 +297,8 @@ def count_videos_and_frames(records: Sequence[ManifestRecord]) -> dict[str, Any]
         "unique_groups": len(groups),
         "per_manipulation_videos": dict(sorted(per_manip_videos.items())),
         "per_manipulation_frames": dict(sorted(per_manip_frames.items())),
+        "per_source_videos": {k: per_source_videos[k] for k in sorted(per_source_videos)},
+        "per_source_frames": {k: per_source_frames[k] for k in sorted(per_source_frames)},
     }
 
 
@@ -340,24 +357,42 @@ def class_ratio_report(splits: Mapping[str, Sequence[ManifestRecord]]) -> dict[s
             "frames_fake": vf["frames_fake"],
             "per_manipulation_videos": vf["per_manipulation_videos"],
             "per_manipulation_frames": vf["per_manipulation_frames"],
+            "per_source_videos": vf["per_source_videos"],
+            "per_source_frames": vf["per_source_frames"],
         }
     return report
 
 
-def log_split_counts(report: Mapping[str, Mapping[str, Any]]) -> None:
-    """Log per-split real/fake video and frame counts."""
-    for split_name, stats in report.items():
-        logger.info(
-            "Split %-5s | videos: total=%d real=%d fake=%d | frames: total=%d real=%d fake=%d | identities=%d",
-            split_name,
-            stats.get("videos_total", 0),
-            stats.get("videos_real", 0),
-            stats.get("videos_fake", 0),
-            stats.get("frames_total", 0),
-            stats.get("frames_real", 0),
-            stats.get("frames_fake", 0),
-            stats.get("unique_identities", 0),
+def format_split_counts_summary(report: Mapping[str, Mapping[str, Any]]) -> str:
+    """Format per-split counts of videos and frames by class and by source."""
+    lines: list[str] = []
+    for split_name in ("train", "val", "test"):
+        if split_name not in report:
+            continue
+        stats = report[split_name]
+        lines.append(
+            f"[{split_name}] videos: total={stats.get('videos_total', 0)} "
+            f"(real={stats.get('videos_real', 0)}, fake={stats.get('videos_fake', 0)}) | "
+            f"frames: total={stats.get('frames_total', 0)} "
+            f"(real={stats.get('frames_real', 0)}, fake={stats.get('frames_fake', 0)}) | "
+            f"groups={stats.get('unique_groups', 0)} identities={stats.get('unique_identities', 0)}"
         )
+        src_vids = stats.get("per_source_videos", {})
+        src_frms = stats.get("per_source_frames", {})
+        for src_name in sorted(set(src_vids) | set(src_frms)):
+            sv = src_vids.get(src_name, {"real": 0, "fake": 0, "total": 0})
+            sf = src_frms.get(src_name, {"real": 0, "fake": 0, "total": 0})
+            lines.append(
+                f"  source={src_name}: videos(total={sv.get('total', 0)}, real={sv.get('real', 0)}, fake={sv.get('fake', 0)}) | "
+                f"frames(total={sf.get('total', 0)}, real={sf.get('real', 0)}, fake={sf.get('fake', 0)})"
+            )
+    return "\n".join(lines)
+
+
+def log_split_counts(report: Mapping[str, Mapping[str, Any]]) -> None:
+    """Log per-split real/fake video and frame counts by class and source."""
+    for line in format_split_counts_summary(report).splitlines():
+        logger.info("%s", line)
 
 
 def write_splits(
@@ -415,6 +450,8 @@ def write_splits(
             "frames_fake": stats["frames_fake"],
             "identities": stats["unique_identities"],
             "groups": stats["unique_groups"],
+            "per_source_videos": stats["per_source_videos"],
+            "per_source_frames": stats["per_source_frames"],
         }
 
     dataset_summary_path = out / f"{ds_slug}_summary.json"
@@ -481,6 +518,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_frame_hashes=True,
     )
     report = class_ratio_report(splits)
+    print(format_split_counts_summary(report))
     print(json.dumps({"written": {k: str(v) for k, v in written.items()}, "report": report, "small": args.small}, indent=2))
     return 0
 

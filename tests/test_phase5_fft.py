@@ -218,7 +218,7 @@ class AblationRunContractTests(unittest.TestCase):
                 seed=42,
                 device="cpu",
                 pretrained=False,
-                splits_dir=str(repo_root / "splits"),
+                splits_dir=str(repo_root / "tests" / "fixtures" / "splits"),
                 data_root=str(repo_root),
                 output=str(out_file),
             )

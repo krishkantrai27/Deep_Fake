@@ -4,8 +4,18 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
+import re
 from typing import Iterable, List
+
+RAW_MANIFEST_COLUMNS = {
+    "path",
+    "label",
+    "group_id",
+    "source",
+    "license",
+}
 
 REQUIRED_COLUMNS = {
     "path",
@@ -69,6 +79,31 @@ class ManifestRecord:
         return self.identity_id
 
 
+def _parse_label_value(raw_value: str | None, line_num: int) -> int:
+    text = (raw_value or "").strip().lower()
+    if text in {"0", "real", "original", "bonafide"}:
+        return 0
+    if text in {"1", "fake", "manipulated", "deepfake", "synth", "synthetic"}:
+        return 1
+    if not text:
+        return 0
+    try:
+        parsed = int(text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid label {raw_value!r} on line {line_num}") from exc
+    if parsed not in (0, 1):
+        raise ValueError(f"Label must be 0 or 1 on line {line_num}, got {parsed}")
+    return parsed
+
+
+def derive_safe_video_id(raw_path: str) -> str:
+    """Derive a collision-free filesystem-safe video_id from a media path."""
+    normalized = raw_path.replace("\\", "/").strip()
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(normalized).stem).strip("_") or "video"
+    digest = hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:8]
+    return f"{stem}_{digest}"
+
+
 def load_manifest(
     manifest_path: str | Path,
     *,
@@ -76,7 +111,7 @@ def load_manifest(
     verify_files_exist: bool = False,
     require_group_columns: bool = False,
 ) -> List[ManifestRecord]:
-    """Load a CSV manifest into ManifestRecord objects."""
+    """Load a full or 5-column raw CSV manifest into ManifestRecord objects."""
     manifest_path = Path(manifest_path)
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
@@ -84,17 +119,16 @@ def load_manifest(
     with manifest_path.open(newline="", encoding="utf-8") as fh:
         reader = csv.DictReader(fh)
         header = set(reader.fieldnames or [])
-        required = GROUP_MANIFEST_COLUMNS if require_group_columns else REQUIRED_COLUMNS
-        missing = required - header
-        if missing:
-            raise ValueError(f"Manifest missing required columns: {missing}")
+        is_raw_schema = not (RAW_MANIFEST_COLUMNS - header) and bool(REQUIRED_COLUMNS - header)
+        if not is_raw_schema:
+            required = GROUP_MANIFEST_COLUMNS if require_group_columns else REQUIRED_COLUMNS
+            missing = required - header
+            if missing:
+                raise ValueError(f"Manifest missing required columns: {missing}")
 
         records: List[ManifestRecord] = []
         for line_num, row in enumerate(reader, start=2):
-            try:
-                label_int = int(row["label"]) if row["label"] else 0
-            except ValueError as exc:
-                raise ValueError(f"Invalid label on line {line_num}: {exc}") from exc
+            label_int = _parse_label_value(row.get("label"), line_num)
 
             raw_frame_idx = (row.get("frame_index") or "").strip()
             try:
@@ -102,19 +136,39 @@ def load_manifest(
             except ValueError as exc:
                 raise ValueError(f"Invalid frame_index on line {line_num}: {exc}") from exc
 
+            raw_path = (row.get("path") or "").strip()
+            group_id = (row.get("group_id") or "").strip()
+            source = (row.get("source") or "").strip()
+            license_str = (row.get("license") or "").strip()
+
+            if is_raw_schema and (not raw_path or not group_id or not source or not license_str):
+                raise ValueError(
+                    f"Raw manifest line {line_num} requires non-empty path, group_id, source, and license"
+                )
+
+            label_name = (row.get("label_name") or "").strip() or ("fake" if label_int == 1 else "real")
+            identity_id = (row.get("identity_id") or "").strip() or group_id
+            target_identity_id = (row.get("target_identity_id") or "").strip()
+            dataset = (row.get("dataset") or "").strip() or source
+            manipulation = (row.get("manipulation") or "").strip() or (source if label_int == 1 else "original")
+            compression = (row.get("compression") or "").strip() or "raw"
+            video_id = (row.get("video_id") or "").strip() or (
+                derive_safe_video_id(raw_path) if is_raw_schema else ""
+            )
+
             record = ManifestRecord(
-                path=row["path"].strip(),
+                path=raw_path,
                 label=label_int,
-                label_name=row["label_name"].strip(),
-                identity_id=row["identity_id"].strip(),
-                target_identity_id=row["target_identity_id"].strip(),
-                dataset=row["dataset"].strip(),
-                manipulation=row["manipulation"].strip(),
-                compression=row["compression"].strip(),
-                source=row["source"].strip(),
-                license=row["license"].strip(),
-                video_id=(row.get("video_id") or "").strip(),
-                group_id=(row.get("group_id") or "").strip(),
+                label_name=label_name,
+                identity_id=identity_id,
+                target_identity_id=target_identity_id,
+                dataset=dataset,
+                manipulation=manipulation,
+                compression=compression,
+                source=source,
+                license=license_str,
+                video_id=video_id,
+                group_id=group_id,
                 spectral_path=(row.get("spectral_path") or "").strip(),
                 frame_index=frame_idx,
             )
@@ -124,8 +178,14 @@ def load_manifest(
                     f"Group manifest line {line_num} requires non-empty video_id and group_id"
                 )
 
-            if verify_files_exist and data_root is not None:
-                file_path = (Path(data_root) / record.path).resolve()
+            if verify_files_exist:
+                raw_p = Path(record.path)
+                if raw_p.is_file():
+                    file_path = raw_p.resolve()
+                elif data_root is not None:
+                    file_path = (Path(data_root) / raw_p).resolve()
+                else:
+                    file_path = raw_p.resolve()
                 if not file_path.is_file():
                     raise FileNotFoundError(
                         f"Manifest references missing file {record.path} "
@@ -135,6 +195,29 @@ def load_manifest(
             records.append(record)
 
     return records
+
+
+def load_raw_manifest(
+    manifest_path: str | Path,
+    *,
+    data_root: str | Path | None = None,
+    verify_files_exist: bool = False,
+) -> List[ManifestRecord]:
+    """Load data/raw/manifest.csv strictly validating columns path, label, group_id, source, license."""
+    manifest_path = Path(manifest_path)
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Raw manifest file not found: {manifest_path}")
+    with manifest_path.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        header = set(reader.fieldnames or [])
+        missing = RAW_MANIFEST_COLUMNS - header
+        if missing:
+            raise ValueError(f"Raw manifest missing required columns: {missing}")
+    return load_manifest(
+        manifest_path,
+        data_root=data_root,
+        verify_files_exist=verify_files_exist,
+    )
 
 
 def write_manifest(records: Iterable[ManifestRecord], output_path: str | Path) -> Path:

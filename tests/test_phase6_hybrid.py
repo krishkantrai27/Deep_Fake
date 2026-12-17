@@ -246,8 +246,11 @@ class TestTrainHybridSmoke:
         results_json = tmp_path / "hybrid.json"
         weights_pth = tmp_path / "hybrid.pth"
         sidecar_json = tmp_path / "hybrid_sidecar.json"
+        splits_dir = tmp_path / "splits"
 
         args = parse_args([
+            "--data-root", str(tmp_path),
+            "--splits-dir", str(splits_dir),
             "--results-json", str(results_json),
             "--output", str(weights_pth),
             "--sidecar", str(sidecar_json),
