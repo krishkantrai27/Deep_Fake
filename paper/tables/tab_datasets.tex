@@ -1,18 +1,16 @@
 \begin{table}[t]
-\caption{Logged Workspace Dataset Splits and Cross-Dataset Subsets}
+\caption{Identity-Disjoint Dataset Splits and Quarantine Accounting}
 \label{tab:datasets}
 \centering
 \begin{tabular}{lrrrl}
 \toprule
-\textbf{Split / Subset} & \textbf{Real} & \textbf{Fake} & \textbf{Total} & \textbf{Role / Source} \\
+\textbf{Split / Subset} & \textbf{Real} & \textbf{Fake} & \textbf{Total} & \textbf{Role / Policy} \\
 \midrule
-Workspace Train & 56 & 64 & 120 & 16 disjoint IDs (synthetic crops) \\
-Workspace Val & 8 & 8 & 16 & 2 disjoint IDs (synthetic crops) \\
-Workspace Test & 8 & 8 & 16 & 2 disjoint IDs (synthetic crops) \\
+Real Train Split (80\%) & Pending & Pending & Pending & Union-Find disjoint over \texttt{group\_id} \\
+Real Val Split (10\%) & $\ge 100$ & $\ge 100$ & $\ge 200$ & Minimum class gate (Phase~1) \\
+Real Test Split (10\%) & $\ge 100$ & $\ge 100$ & $\ge 200$ & Held-out once per run \\
 \midrule
-FF++ c40 Subset & 12 & 12 & 24 & Compression shift (synthetic) \\
-Celeb-DF v2 Subset & 12 & 12 & 24 & Blending shift (synthetic) \\
-DFDC Subset & 12 & 12 & 24 & Lighting/noise shift (synthetic) \\
+Quarantined Legacy Fixture & -- & -- & Excluded & Moved to \texttt{tests/fixtures/splits/} \\
 \bottomrule
 \end{tabular}
 \end{table}

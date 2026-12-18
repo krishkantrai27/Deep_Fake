@@ -43,7 +43,7 @@ Ghaziabad, India}
 \maketitle
 
 \begin{abstract}
-Generative models such as GANs, VAEs, and latent diffusion models can synthesise facial videos that are difficult to distinguish from authentic footage, posing risks to biometric authentication, financial verification, and media trust. Detectors that classify isolated RGB frames often degrade under re-encoding, ignore temporal cues, and offer no visual justification for their scores. This paper presents an end-to-end forensic framework and decoupled web application integrating spatial, spectral, and temporal representations. Uniformly sampled keyframes are aligned to $299 \times 299$ via MTCNN five-point similarity transforms; a radial high-pass log-magnitude 2D-FFT channel ($\text{cutoff\_ratio}=0.15$) is stacked with RGB pixels; a widened 4-channel XceptionNet backbone extracts $2048$-d embeddings; a 2-layer Bidirectional LSTM with additive temporal attention models inter-frame dynamics; and Grad-CAM on \texttt{\GradCamLayer} highlights driving facial regions. Alongside the proposed hybrid architecture, the repository implements identity-disjoint Union-Find data pipelines, baseline families (VGG-16, ResNet-50, Xception RGB, Xception+FFT, EfficientNet-B4+FFT, and late-fusion variants), 3-seed ablation runners, robustness/bootstrap-CI tooling, and a FastAPI + React 18 / Vite 5 service. All empirical tables and figures reported here are generated directly from logged workspace artifacts on seed $S=\RunSeed$: on the \SplitGrandTotal-frame synthetic-crop fixture (\SplitTestTotal\ test frames), single-epoch baselines and \HybridBestEpoch-epoch hybrid training lower training loss (\AblationBaseTrainLoss\ $\rightarrow$ \AblationFftTrainLoss\ $\rightarrow$ \HybridTrainLoss) while remaining at chance ($\text{AUC}=\BaselineTestAuc$) due to synthetic label-parity crops, and 24-sample cross-dataset probes quantify how small-$n$ evaluation yields extreme AUCs (\CrossHybCFortyAuc\ to \CrossHybDfdcAuc). Full-scale real FF++, Celeb-DF v2, and DFDC GPU benchmarks remain pending licensed data availability.
+Generative models such as GANs, VAEs, and latent diffusion models can synthesise facial videos that are difficult to distinguish from authentic footage, posing risks to biometric authentication, financial verification, and media trust. Detectors that classify isolated RGB frames often degrade under re-encoding, ignore temporal cues, and offer no visual justification for their scores. This paper presents an end-to-end forensic framework and decoupled web application integrating spatial, spectral, and temporal representations. Uniformly sampled keyframes ($T=16$) are aligned to $299 \times 299$ via MTCNN five-point similarity transforms; a radial high-pass log-magnitude 2D-FFT channel ($\text{cutoff\_ratio}=0.15$) is stacked with RGB pixels; a widened 4-channel XceptionNet backbone extracts $2048$-d embeddings; a 2-layer Bidirectional LSTM with additive temporal attention models inter-frame dynamics; and Grad-CAM on \texttt{\GradCamLayer} highlights driving facial regions. Alongside the proposed hybrid architecture, the repository implements raw-manifest ingestion (\texttt{data/raw/manifest.csv}), Union-Find identity-disjoint 80:10:10 splitting over \texttt{group\_id}, six baseline/fusion architectures (VGG-16, ResNet-50, Xception RGB, Xception+FFT, EfficientNet-B4+FFT, and late fusion), 64-frame overfit checks, an 8-step ordered chance-AUC diagnostic suite, bootstrap 95\% confidence intervals, and a FastAPI + React 18 / Vite 5 service. Legacy synthetic-fixture runs have been quarantined to \texttt{tests/fixtures/} so zero synthetic data enters active splits or result tables; Grad-CAM contract checks verify normalized $[0.0000, 1.0000]$ heatmaps across \GradCamTotalSamples\ demo samples, while full real-video FF++, Celeb-DF v2, and DFDC GPU benchmarks await licensed media supply.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -60,19 +60,19 @@ Practical DeepFake detectors face three technical failure modes:
 \begin{enumerate}
     \item \textbf{Temporal blindness:} Frame-level CNN classifiers treat a video as independent still images, missing transient inter-frame cues such as unnatural blinking cadence, boundary flicker, and micro-expression jitter.
     \item \textbf{Compression and domain fragility:} Detectors relying purely on RGB textures lose sensitivity under H.264 re-encoding and shift unpredictably across unseen generators or lighting regimes.
-    \item \textbf{Opaque reporting and evaluation leakage:} Black-box binary outputs lack spatial explanations for human analysts, while leaked subject identities or small-sample test sets distort reported metrics.
+    \item \textbf{Opaque reporting and evaluation leakage:} Black-box binary outputs lack spatial explanations for human analysts, while leaked subject identities, chance-level checkpoints, or synthetic test fixtures distort reported metrics.
 \end{enumerate}
 
 \subsection{Contributions}
 This work aligns the open-source codebase and its empirical documentation with strictly verifiable engineering deliverables:
 \begin{itemize}
-    \item \textbf{Multi-domain hybrid detector and peer baselines:} A 4-channel XceptionNet + 2D-FFT + 2-layer Bi-LSTM + additive temporal attention architecture implemented alongside unified baseline models (VGG-16, ResNet-50, frame Xception RGB, Xception+FFT, EfficientNet-B4+FFT, and separate-branch late fusion) under common preprocessing, loss weighting, and evaluation interfaces.
-    \item \textbf{Verified Grad-CAM explainability:} Spatial Grad-CAM and temporal-weighted \texttt{TemporalGradCAM} targeting \texttt{\GradCamLayer} with randomized-weight saliency sanity verification.
-    \item \textbf{Decoupled FastAPI + React forensic application:} A FastAPI \texttt{0.115.0} backend with SQLite persistence serving \texttt{ProposedHybridDetector} (configured via \texttt{weights/hybrid.pth} for images and $T \le 16$ video sequences via \texttt{bilstm\_temporal\_attention\_pooling}) and a React \texttt{18.3.1} / Vite \texttt{5.4.10} frontend with uncertainty gating ($0.25 < P(\text{Fake}) < 0.75$ flagged as \texttt{Suspicious}).
-    \item \textbf{Audit-grade evaluation and paper automation:} Union-Find identity-disjoint splitting, minimum class-count enforcement ($\ge 100$ videos/class for splits; $\ge 500$ videos/class for generalization targets), chance-AUC sanity gates, bootstrap 95\% confidence intervals, JPEG/blur robustness curves, and script-generated \LaTeX\ tables and figures grounded exclusively in logged files under \texttt{results/}, \texttt{splits/}, and \texttt{demo/}.
+    \item \textbf{Multi-domain hybrid detector and peer baselines:} A 4-channel XceptionNet + 2D-FFT + 2-layer Bi-LSTM + additive temporal attention architecture implemented alongside unified baseline models (VGG-16, ResNet-50, frame Xception RGB, Xception+FFT, EfficientNet-B4+FFT, and separate-branch late fusion) under common preprocessing, class-weighted loss, and evaluation interfaces.
+    \item \textbf{Strict real-data pipeline and synthetic quarantine:} Raw 5-column manifest ingestion (\texttt{data/raw/manifest.csv}: \texttt{path,label,group\_id,source,license}), dataset builders (\texttt{FFPP\_ROOT}, \texttt{CELEBDF\_ROOT}, \texttt{DFDC\_ROOT}), Union-Find 80:10:10 disjoint splitting over \texttt{group\_id} ($\ge 100$ videos/class/split), per-source class accounting, and quarantine of legacy synthetic fixtures under \texttt{tests/fixtures/}.
+    \item \textbf{Baseline hardening and ordered diagnostics:} A 64-frame overfit diagnostic (\texttt{training/overfit\_test.py}), \texttt{SanityGateError} enforcement, and an ordered 8-step chance-AUC diagnostic suite (\texttt{training/diagnostics.py}) auditing label mapping, per-batch balance, normalization stats, backbone freezing, learning rate, shuffling, train/val leakage, and video-level aggregation.
+    \item \textbf{Verified Grad-CAM and decoupled FastAPI + React UI:} Spatial/temporal Grad-CAM targeting \texttt{\GradCamLayer} with randomized-weight sanity verification, served by a FastAPI \texttt{0.115.0} + SQLite backend (\texttt{weights/hybrid.pth}) and a React \texttt{18.3.1} / Vite \texttt{5.4.10} frontend with \texttt{Suspicious} uncertainty gating ($0.25 < P(\text{Fake}) < 0.75$).
 \end{itemize}
 
-The remainder of the paper is organised as follows. Section~II reviews related work, Section~III details the implemented architecture and web stack, Section~IV describes datasets, splits, training configuration, and reproducibility, Section~V analyses all logged empirical results and limitations, Section~VI discusses ethical and operational deployment considerations, and Section~VII concludes.
+The remainder of the paper is organised as follows. Section~II reviews related work, Section~III details the implemented architecture and web stack, Section~IV describes the real-data pipeline, splits, baseline diagnostics, and reproducibility, Section~V reports logged verification results and pending empirical runs alongside limitations, Section~VI discusses ethical deployment considerations, and Section~VII concludes.
 
 \section{Related Work}
 
@@ -114,7 +114,7 @@ CViT~\cite{wodajo2021deepfake} & Convolutional Vision Transformer hybrid & DFDC 
 \fbox{\parbox{0.96\textwidth}{\centering
 \small
 \textbf{[ Input Video / Image ]} $\longrightarrow$
-\textbf{[ Keyframe Sampling ($T=16$ / CPU $T=\HybridSeqLen$) ]} $\longrightarrow$
+\textbf{[ Keyframe Sampling ($T=16$ / CPU $T=4$) ]} $\longrightarrow$
 \textbf{[ MTCNN 5-pt Align ($299\times 299$) ]} $\longrightarrow$
 \textbf{[ 2D-FFT High-Pass ($r_{\text{ratio}}=0.15$) ]} \\
 $\longrightarrow$ \textbf{[ 4-Ch XceptionNet Backbone ]} $\longrightarrow$
@@ -136,7 +136,7 @@ Each sampled frame is processed using MTCNN~\cite{zhang2016joint} (\texttt{facen
 \begin{equation}
 M^* = \arg\min_M \text{med}_i \|M \mathbf{p}_i - \mathbf{q}_i\|_2.
 \end{equation}
-Offline sequence pipelines (\texttt{video/preprocess.py}, \texttt{datasets/pipelines.py}) sample $T=16$ uniform frames per clip by default and cache both aligned crops and precomputed spectral maps to disk. On CPU training runs in \texttt{results/hybrid.json}, sequence length defaults to $T_{\text{CPU}}=\HybridSeqLen$ (\texttt{T\_CPU = 4} vs.\ \texttt{T\_GPU = 16}), while live API video analysis (\texttt{ProposedHybridDetector}) samples up to $T \le 16$ uniform frames with MTCNN alignment and full-frame resize fallback if no face bounding box is detected.
+Offline sequence pipelines (\texttt{video/preprocess.py}, \texttt{datasets/phase1\_pipeline.py}) sample $T=16$ uniform frames per clip, drop videos with fewer than $8$ valid face detections (failing loudly if class drop rate exceeds $20\%$), and cache both aligned PNG crops and float16 spectral maps under \texttt{data/cache/}. Live API video analysis (\texttt{ProposedHybridDetector}) samples up to $T \le 16$ uniform frames with MTCNN alignment and full-frame resize fallback if no bounding box is detected.
 
 \subsection{Frequency-Domain Feature}
 For a grayscale aligned face $I(x, y)$ of resolution $M \times N$ ($299 \times 299$), the 2D discrete Fourier transform is computed, centred via \texttt{fftshift}, and transformed to log-magnitude:
@@ -157,10 +157,10 @@ The masked spectrum is min--max normalized to float32 $[0, 1]$:
 \begin{equation}
 \tilde{S}(u, v) = \frac{S(u, v) H(u, v) - S_{\min}}{S_{\max} - S_{\min} + \epsilon},
 \end{equation}
-returning zeros when $S_{\max} - S_{\min} \le \epsilon$ ($\epsilon = 10^{-8}$), and concatenated with RGB channels normalized using ImageNet statistics to form a $(T, 4, 299, 299)$ tensor. Note that random training augmentations (horizontal flip, JPEG compression, blur, brightness/contrast jitter) are applied to PIL images strictly \emph{before} \texttt{fft\_channel} so spectral residuals remain spatially and frequency-consistent with RGB inputs.
+returning zeros when $S_{\max} - S_{\min} \le \epsilon$ ($\epsilon = 10^{-8}$), and concatenated with RGB channels normalized using ImageNet statistics to form a $(T, 4, 299, 299)$ tensor. Random training augmentations (horizontal flip, JPEG compression, blur, brightness/contrast jitter) are applied strictly before \texttt{fft\_channel} so spectral residuals remain consistent with RGB pixels.
 
 \subsection{Spatial--Temporal Network and Baselines}
-\textbf{4-Channel Backbone.} We adopt \texttt{legacy\_xception}~\cite{chollet2017xception} via \texttt{timm} (\texttt{1.0.31}), stripping its classification head to emit per-frame embeddings $\mathbf{f}_t \in \mathbb{R}^{2048}$. To preserve pretrained RGB filters when adding the 4th FFT channel, the initial convolution weights are expanded by averaging RGB filter weights:
+\textbf{4-Channel Backbone.} We adopt \texttt{legacy\_xception}~\cite{chollet2017xception} via \texttt{timm}, stripping its classification head to emit per-frame embeddings $\mathbf{f}_t \in \mathbb{R}^{2048}$. To preserve pretrained RGB filters when adding the 4th FFT channel, the initial convolution weights are expanded by averaging RGB filter weights:
 \begin{equation}
 \mathbf{W}_{\text{conv1}}^{[:, 0:3]} = \mathbf{W}_{\text{pretrained}}^{[:, 0:3]}, \quad \mathbf{W}_{\text{conv1}}^{[:, 3]} = \frac{1}{3}\sum_{c=0}^2 \mathbf{W}_{\text{pretrained}}^{[:, c]}.
 \end{equation}
@@ -190,7 +190,7 @@ The vector $\mathbf{c}$ passes through \texttt{Dropout(0.4)} and a linear head \
 \toprule
 \textbf{Stage} & \textbf{Configuration} & \textbf{Output} \\
 \midrule
-Input & $T$ frames ($T{=}16$ GPU / $\HybridSeqLen$ CPU), RGB + FFT & $T \times 4 \times 299 \times 299$ \\
+Input & $T$ frames ($T=16$ GPU / $4$ CPU), RGB + FFT & $T \times 4 \times 299 \times 299$ \\
 Backbone & 4-ch Xception (\texttt{legacy\_xception}) & $\mathbf{f}_t \in \mathbb{R}^{2048}$ \\
 Bi-LSTM & 2 layers, 256 units/dir, dropout 0.4 & $\mathbf{h}_t \in \mathbb{R}^{512}$ \\
 Attention & Additive temporal self-attention & $\mathbf{c} \in \mathbb{R}^{512}$ \\
@@ -209,115 +209,105 @@ For temporal clips, \texttt{TemporalGradCAM} weights per-frame maps by normalize
 \subsection{Decoupled FastAPI + React Web Application}
 The forensic platform separates REST/WebSocket inference from the browser UI:
 \begin{itemize}
-    \item \textbf{Backend (\texttt{app/main.py}, \texttt{app/api/routes.py}):} Built on FastAPI \texttt{0.115.0}, Uvicorn, and SQLite. Both \texttt{PROPOSED\_CHECKPOINT} and \texttt{XCEPTION\_CHECKPOINT} default to \texttt{weights/hybrid.pth} (replacing external StyleGAN checkpoints). \texttt{ProposedHybridDetector} handles single images ($T=1$ replicate or single-step) and videos ($T \le 16$, reporting \texttt{bilstm\_temporal\_attention\_pooling} along with per-frame temporal attention weights and Grad-CAM overlays). When $P(\text{Fake})$ falls within $0.25 < P(\text{Fake}) < 0.75$, verdicts are flagged as \texttt{Suspicious} (while \texttt{Insufficient evidence} is reserved for conformal abstention when enabled).
+    \item \textbf{Backend (\texttt{app/main.py}, \texttt{app/api/routes.py}):} Built on FastAPI \texttt{0.115.0}, Uvicorn, and SQLite. Both \texttt{PROPOSED\_CHECKPOINT} and \texttt{XCEPTION\_CHECKPOINT} default to \texttt{weights/hybrid.pth}. \texttt{ProposedHybridDetector} handles single images and videos ($T \le 16$, reporting \texttt{bilstm\_temporal\_attention\_pooling} along with per-frame temporal attention weights and Grad-CAM overlays). When $P(\text{Fake})$ falls within $0.25 < P(\text{Fake}) < 0.75$, verdicts are flagged as \texttt{Suspicious}.
     \item \textbf{Frontend (\texttt{src/App.jsx}, \texttt{package.json}):} A React \texttt{18.3.1} + Vite \texttt{5.4.10} single-page dashboard supporting media drag-and-drop, progress streaming, probability visualization, Grad-CAM inspection overlays, and client-side DOCX forensic report export.
 \end{itemize}
 
 \section{Experimental Setup}
 
-\subsection{Datasets and On-Disk Split Accounting}
-The training and generalization pipelines in \texttt{datasets/pipelines.py} and \texttt{training/generalization.py} target standard public benchmarks: FaceForensics++ (FF++ c23 and c40; 1,000 pristine and 4,000 fake videos across Deepfakes, Face2Face, FaceSwap, and NeuralTextures)~\cite{rossler2019faceforensics}, Celeb-DF v2 (590 real and 5,639 fake clips)~\cite{li2020celeb}, and DFDC (23,654 real and 104,500 fake videos)~\cite{dolhansky2020deepfake}. However, because raw licensed FF++, Celeb-DF v2, and DFDC media files are not packaged in this repository, \textbf{all empirical runs currently logged under \texttt{results/} and \texttt{splits/} operate on synthetic workspace crops}. Table~\ref{tab:datasets} documents the exact sample counts currently on disk (\SplitGrandTotal\ total split frames in \texttt{splits/split\_summary.json} plus 24-sample synthetic cross-dataset sets in \texttt{results/cross\_dataset.csv}).
+\subsection{Real Data Pipeline and Synthetic Quarantine}
+The data preparation pipeline targets real public benchmarks including FaceForensics++ (FF++ c23 and c40; 1,000 pristine and 4,000 fake videos across Deepfakes, Face2Face, FaceSwap, and NeuralTextures)~\cite{rossler2019faceforensics}, Celeb-DF v2 (590 real and 5,639 fake clips)~\cite{li2020celeb}, and DFDC (23,654 real and 104,500 fake videos)~\cite{dolhansky2020deepfake}. To eliminate label-parity synthetic data artifacts completely, all legacy synthetic split CSVs and fixture result JSONs have been quarantined under \texttt{tests/fixtures/splits/} and \texttt{tests/fixtures/legacy\_synthetic\_results/}. Active ingestion (\texttt{datasets/phase1\_pipeline.py}) reads \texttt{data/raw/manifest.csv} (\texttt{path,label,group\_id,source,license}) and rejects synthetic fixture records via \texttt{assert\_real\_records}. Table~\ref{tab:datasets} summarises the split schema and quarantine status.
 
 \input{tables/tab_datasets.tex}
 
-\subsection{Identity-Disjoint Splitting, Augmentations, and Configuration}
-To prevent biometric identity leakage between train, validation, and test splits, \texttt{datasets/splits.py} implements 80:10:10 group splitting using a Union-Find (\texttt{\_DisjointSet}) structure over coupled source and target actor identifiers (\texttt{identity\_id}, \texttt{target\_identity\_id}, \texttt{group\_id}), asserting zero identity overlap and raising an error if any split falls below 100 videos per class in production pipeline mode (with generalization targets enforcing $\ge 500$ videos per class). Logged runs in \texttt{splits/split\_summary.json} contain \SplitTrainTotal\ train (\SplitTrainReal\ real, \SplitTrainFake\ fake, \SplitTrainIds\ IDs), \SplitValTotal\ val (\SplitValReal/\SplitValFake, \SplitValIds\ IDs), and \SplitTestTotal\ test (\SplitTestReal/\SplitTestFake, \SplitTestIds\ IDs) synthetic crops. Training augmentations (\texttt{training/augmentation.py}) apply horizontal flip ($p=0.5$), brightness/contrast jitter ($\pm 0.2$), Gaussian blur ($\sigma \in [0.1, 2.0], p=0.3$), and JPEG compression ($\text{QF} \in [60, 95], p=0.5$). Table~\ref{tab:train_config} contrasts the full target configuration against the logged CPU runs.
+\subsection{Identity-Disjoint Splitting, Overfit Verification, and Configuration}
+To guarantee zero biometric leakage between splits, \texttt{datasets/splits.py} constructs 80:10:10 splits via Union-Find (\texttt{\_DisjointSet}) over \texttt{group\_id} and coupled actor identifiers, asserting zero overlap of \texttt{identity\_id}, \texttt{group\_id}, \texttt{video\_id}, and SHA-256 frame file hashes across \texttt{train}, \texttt{val}, and \texttt{test}. Any split falling below $100$ videos per class fails loudly, and per-split video and frame counts are reported both by class and by \texttt{source}. Training augmentations (\texttt{training/augmentation.py}) apply horizontal flip ($p=0.5$), brightness/contrast jitter ($\pm 0.2$), Gaussian blur ($\sigma \in [0.1, 2.0], p=0.3$), and JPEG compression ($\text{QF} \in [60, 95], p=0.5$). Before full training, \texttt{training/overfit\_test.py} verifies convergence on 64 balanced frames. Table~\ref{tab:train_config} summarises the implemented protocol.
 
 \input{tables/tab_train_config.tex}
 
-\subsection{Evaluation Metrics}
-Models are evaluated using accuracy, precision, recall, F1 score, ROC-AUC (with optional 1,000-resample stratified bootstrap 95\% confidence intervals via \texttt{bootstrap\_auc\_ci}), Equal Error Rate (EER), Brier score, and 10-bin Expected Calibration Error (ECE):
+\subsection{Evaluation Metrics and Chance-AUC Diagnostics}
+Models are evaluated at both frame and video levels (averaging predicted frame probabilities per \texttt{video\_id}) using accuracy, precision, recall, F1 score, ROC-AUC with 1,000-resample stratified bootstrap 95\% confidence intervals (\texttt{bootstrap\_auc\_ci}), Equal Error Rate (EER), Brier score, and 10-bin Expected Calibration Error (ECE):
 \begin{equation}
 \text{ECE} = \sum_{m=1}^{10} \frac{|B_m|}{N} \left| \text{acc}(B_m) - \text{conf}(B_m) \right|.
 \end{equation}
-For frame-level baselines evaluated on videos, video-level scores are computed by averaging predicted frame probabilities per \texttt{video\_id}.
+Whenever validation AUC remains within $0.05$ of $0.50$ after epoch 3, \texttt{SanityGateError} aborts training and runs an ordered 8-step diagnostic suite (\texttt{training/diagnostics.py}): (1) label mapping, (2) label balance per batch, (3) normalization stats, (4) backbone frozen status and gradients, (5) learning rate, (6) shuffling, (7) train/val leakage, and (8) video-level aggregation. Real-data acceptance requires validation AUC above $0.80$, saving predictions to \texttt{results/preds\_baseline.csv} and metrics to \texttt{results/baseline.json}.
 
 \subsection{Reproducibility}
-Every experiment logs hyperparameters, fixed random seeds, SHA-256 checkpoint hashes, and per-sample raw predictions CSVs (\texttt{video\_id, frame\_ids, label, score}). All tables and figures in this paper are regenerated deterministically from repository artifacts on commit \texttt{\GitCommitFull} (short \texttt{\GitCommitHash}) available at \url{https://github.com/krishkantrai27/Deep_Fake}. Logged baseline and FFT ablation runs use seed $S=\RunSeed$ (while multi-seed ablation protocols use seeds $(42, 101, 202)$). Key reproduction commands are:
+Every run saves fixed seed $S=\RunSeed$, configuration JSON, commit hash (\texttt{\GitCommitHash}), SHA-256 checkpoint digest, and per-frame raw prediction CSVs (\texttt{video\_id, frame\_id, label, score}). Repository URL: \url{https://github.com/krishkantrai27/Deep_Fake}. Key commands:
 \begin{itemize}
-    \item \texttt{python scripts/make\_paper\_assets.py} (regenerates \texttt{paper/tables/*.tex} and \texttt{paper/figures/*}).
-    \item \texttt{python -m training.train\_baselines --manifest <csv> --seed 42 --epochs 25} (trains all 6 baselines with chance-AUC gate).
-    \item \texttt{python -m training.ablation --manifest <csv> --seeds 42 101 202} (runs 3-seed controlled ablations).
-    \item \texttt{python -m training.generalization --checkpoint weights/hybrid.pth --manifest-dir <dir>} (evaluates $\ge 500$-video/class generalization and JPEG/blur robustness).
-    \item \texttt{pytest -q} (verifies data leakage guards, model forward/training contracts, Grad-CAM sanity checks, API routes, and paper asset consistency).
+    \item \texttt{python -m datasets.phase1\_pipeline --raw-manifest data/raw/manifest.csv} (extracts $T=16$ MTCNN crops + FFT cache and builds 80:10:10 Union-Find splits).
+    \item \texttt{python -m training.real\_baseline --epochs 25 --lr 1e-4 --seed 42} (trains Xception RGB, runs 8-step diagnostics if near chance, writes \texttt{results/baseline.json} and \texttt{results/preds\_baseline.csv}).
+    \item \texttt{python -m training.ablation --manifest <csv> --seeds 42 101 202} and \texttt{python -m training.generalization --checkpoint weights/hybrid.pth}.
+    \item \texttt{python scripts/make\_paper\_assets.py} and \texttt{python scripts/build\_paper\_pdf.py} (regenerates \LaTeX\ tables, figures, and compiled PDF).
+    \item \texttt{pytest -q} (verifies pipeline gates, leakage assertions, 8-step diagnostics, Grad-CAM sanity checks, API routes, and paper asset consistency).
 \end{itemize}
 
 \section{Results and Discussion}
 
-\subsection{Logged Baseline, FFT Ablation, and Hybrid Results}
-Table~\ref{tab:ablation} consolidates every in-domain training and evaluation figure logged in \texttt{results/baseline.json}, \texttt{results/ablation\_fft.json}, and \texttt{results/hybrid.json}, visualised in Fig.~\ref{fig:ablation_loss} and Fig.~\ref{fig:baseline_roc}. Because the existing \texttt{data/faces/} directory contains crops extracted from identical synthetic cartoon videos whose folders are assigned alternating binary labels by index parity, no visual signal separates real and fake classes in the workspace fixture. Consequently:
-\begin{itemize}
-    \item \textbf{Chance-level discrimination:} On \BaselineTestSamples\ test samples (\BaselineTestReal\ real, \BaselineTestFake\ fake), \texttt{results/baseline.json} records accuracy \BaselineTestAcc, ROC-AUC \BaselineTestAuc, EER \BaselineTestEer\ (threshold \BaselineTestEerThresh), and BCE loss \BaselineTestLoss, predicting all negative (\texttt{tp=0, tn=8, fp=0, fn=8}). Both configurations in \texttt{results/ablation\_fft.json} likewise stay at accuracy \AblationBaseTestAcc\ and AUC \AblationBaseTestAuc\ after \AblationEpochs\ CPU epoch, and \texttt{results/hybrid.json} logs accuracy \HybridTestAcc, AUC \HybridTestAuc, and EER \HybridTestEer\ over $N=\HybridTestSamples$ test sequences (\texttt{tp=0, tn=2, fp=0, fn=2}).
-    \item \textbf{Optimization loss behaviour:} Within these synthetic runs, adding the 2D-FFT channel lowers single-epoch training loss from \AblationBaseTrainLoss\ to \AblationFftTrainLoss\ ($\Delta = \AblationTrainLossDelta$) and test loss slightly from \AblationBaseTestLoss\ to \AblationFftTestLoss\ ($\Delta = \AblationTestLossDelta$). Extending training to \HybridBestEpoch\ epochs with the Hybrid Bi-LSTM + Attention model further lowers training loss to \HybridTrainLoss\ and validation loss to \HybridValLoss\ (test loss was not logged in \texttt{hybrid.json}). This reflects optimization fitting rather than generalisable class separation on real deepfakes.
-\end{itemize}
-To ensure future full-dataset runs never silently accept uninformative weights like those in \texttt{results/baseline.json}, the upgraded training pipeline (\texttt{training/train\_baselines.py}) introduces an automated \texttt{SanityGateError} diagnostic checking normalization, backbone gradients, label balance, and threshold variance whenever validation AUC remains near $0.50$.
+\subsection{Baseline and Ablation Reporting Policy}
+Per strict empirical discipline, synthetic-fixture numbers are barred from all result tables in this manuscript and quarantined in \texttt{tests/fixtures/}. As logged in \texttt{results/summary.md}, full real-video runs await supply of \texttt{data/raw/manifest.csv} and GPU execution; consequently, Tables~\ref{tab:ablation} and~\ref{tab:cross_dataset} along with Figs.~\ref{fig:ablation_loss}--\ref{fig:reliability_diagram} explicitly report \emph{Pending} status rather than substituting synthetic or literature figures.
 
 \input{tables/tab_ablation.tex}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.98\linewidth]{figures/fig_ablation_loss.pdf}
-\caption{Logged cross-entropy losses from \texttt{results/ablation\_fft.json} and \texttt{results/hybrid.json} ($S=\RunSeed$, CPU, synthetic fixture).}
+\caption{In-domain baseline and ablation loss workflow status (synthetic fixtures quarantined; awaiting real \texttt{data/raw/manifest.csv} GPU run).}
 \label{fig:ablation_loss}
 \end{figure}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.98\linewidth]{figures/fig_baseline_roc.pdf}
-\caption{ROC comparison across logged baseline, FFT fusion, and hybrid runs on FF++ c23 and Celeb-DF v2 subsets (\texttt{results/cross\_dataset.csv}).}
+\caption{Baseline Xception (RGB) ROC target artifact (\texttt{results/baseline.json} and \texttt{results/preds\_baseline.csv}) pending real dataset execution.}
 \label{fig:baseline_roc}
 \end{figure}
 
-\subsection{Cross-Dataset Subsets, Sample-Count Effects, and Calibration}
-Table~\ref{tab:cross_dataset} reports all 12 rows logged in \texttt{results/cross\_dataset.csv}, accompanied by Fig.~\ref{fig:cross_dataset_auc} (annotated with sample counts) and Fig.~\ref{fig:reliability_diagram} (ECE vs.\ Brier calibration). Reading all 12 rows together reveals three critical methodological findings:
-\begin{enumerate}
-    \item \textbf{Extreme AUCs from synthetic and tiny-$n$ artifacts:} Baseline RGB achieves AUC \CrossBaseCFortyAuc\ ($n=\CrossBaseCFortySamples$) on the synthetic \texttt{FF++ c40} subset because the synthetic perturbation script overlaid a deterministic circular artifact onto fake frames, not because an RGB detector solved heavy H.264 compression. Conversely, Hybrid achieves AUC \CrossHybCFortyAuc\ ($n=\CrossHybCFortySamples$) on \texttt{FF++ c40} and \CrossHybCelebAuc\ ($n=\CrossHybCelebSamples$) on \texttt{Celeb-DF-v2}, alongside \CrossHybDfdcAuc\ ($n=\CrossHybDfdcSamples$) on \texttt{DFDC\_subset}. With only 6 total sequences (3 real, 3 fake), single sequence swaps flip AUC directly between $0.0$ and $1.0$, illustrating why Phase~4 enforces $\ge 500$ videos per class and bootstrap 95\% confidence intervals before making cross-domain claims.
-    \item \textbf{Calibration metrics require precision/recall context:} Fusion reduces FF++ c23 ECE from \CrossBaseCTwentyThreeEce\ to \CrossFusCTwentyThreeEce, and Hybrid achieves ECE \CrossHybDfdcEce\ on DFDC\_subset. However, Fusion produces $\text{F1} = 0.0000$ across all four domains in Table~\ref{tab:cross_dataset} because its outputs cluster slightly below $0.5$ on balanced sets---minimising calibration bin error without separating classes.
-    \item \textbf{In-domain vs.\ shift sensitivity:} Across larger balanced perturbations ($n=24$ frames), Fusion reaches AUC \CrossFusCelebAuc\ on Celeb-DF v2 and \CrossFusCFortyAuc\ on FF++ c40 vs.\ \CrossBaseCelebAuc\ and \CrossBaseDfdcAuc\ for Baseline RGB, while dropping to \CrossFusDfdcAuc\ on DFDC\_subset; nonetheless, these numbers remain confined to synthetic workspace perturbations until re-run on real datasets.
-\end{enumerate}
+\subsection{Cross-Dataset Generalization and Calibration Protocol}
+Evaluating detectors trained solely on FF++ c23 against unseen FF++ c40, Celeb-DF v2, and DFDC subsets requires $\ge 500$ videos per class with bootstrap 95\% AUC confidence intervals (\texttt{training/generalization.py}) so small-sample extremes do not distort domain-shift behaviour. Table~\ref{tab:cross_dataset} and Figs.~\ref{fig:cross_dataset_auc}--\ref{fig:reliability_diagram} reflect the active real-data-only policy (`Pending` until real cross-domain manifests execute).
 
 \input{tables/tab_cross_dataset.tex}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.92\textwidth]{figures/fig_cross_dataset_auc.pdf}
-\caption{Cross-dataset AUC across all 12 rows of \texttt{results/cross\_dataset.csv}, with exact sample/sequence counts ($n \in \{4, 6, 16, 24\}$) annotated.}
+\caption{Cross-dataset generalization protocol status (FF++ c23, FF++ c40, Celeb-DF v2, DFDC subsets with $\ge 500$ videos/class and 95\% bootstrap CIs).}
 \label{fig:cross_dataset_auc}
 \end{figure*}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.98\linewidth]{figures/fig_reliability_diagram.pdf}
-\caption{Logged 10-bin ECE and Brier scores from \texttt{results/cross\_dataset.csv}. Low ECE alongside $\text{F1}=0$ underscores why calibration and discrimination must be inspected jointly.}
+\caption{Calibration reliability diagram status (10-bin ECE and Brier metrics await held-out real evaluation runs).}
 \label{fig:reliability_diagram}
 \end{figure}
 
-\subsection{Explainability Verification}
-Table~\ref{tab:gradcam} and Fig.~\ref{fig:gradcam_showcase} summarise the \GradCamTotalSamples\ composites logged in \texttt{demo/gradcam/summary.json} (\GradCamRealCount\ real, \GradCamFakeCount\ fake). Grad-CAM hooks cleanly onto \texttt{\GradCamLayer}, producing $[0.0000, 1.0000]$ normalized $299 \times 299$ attribution overlays. Predicted $P(\text{Fake})$ spans $[\GradCamMinProb, \GradCamMaxProb]$ across both real and fake fixture inputs, placing every sample cleanly inside the FastAPI application's \texttt{Suspicious} uncertainty band ($0.25 < P(\text{Fake}) < 0.75$) rather than emitting overconfident binary claims. Automated tests additionally verify that randomizing model weights changes attribution maps and that video-level \texttt{TemporalGradCAM} weights frames by learned temporal attention.
+\subsection{Explainability Contract Verification}
+While discriminative training on real videos remains pending, Table~\ref{tab:gradcam} and Fig.~\ref{fig:gradcam_showcase} document software contract verification from \texttt{demo/gradcam/summary.json} across \GradCamTotalSamples\ fixture samples (\GradCamRealCount\ real, \GradCamFakeCount\ fake). Grad-CAM hooks cleanly onto \texttt{\GradCamLayer}, returning $[0.0000, 1.0000]$ normalized $299 \times 299$ attribution overlays with outputs inside the FastAPI \texttt{Suspicious} uncertainty band ($[\GradCamMinProb, \GradCamMaxProb]$). Automated unit tests verify that weight randomization alters attribution maps and that \texttt{TemporalGradCAM} weights frames by learned temporal attention.
 
 \input{tables/tab_gradcam_summary.tex}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=0.98\linewidth]{figures/fig_gradcam_showcase.pdf}
-\caption{Logged Grad-CAM visual composites (\texttt{demo/gradcam/}) generated at \texttt{\GradCamLayer} on sample inputs.}
+\caption{Verified Grad-CAM composite overlays (\texttt{demo/gradcam/}) confirming normalized spatial hook extraction at \texttt{\GradCamLayer}.}
 \label{fig:gradcam_showcase}
 \end{figure}
 
 \subsection{Limitations}
-Although the codebase now enforces leakage-free splitting, consistent baselines, multi-seed ablations, robustness tooling, and honest FastAPI hybrid serving, key empirical limitations remain:
+Although the codebase now enforces leakage-free Union-Find splitting, synthetic quarantine, 64-frame overfit verification, 8-step ordered chance-AUC diagnostics, baseline/ablation trainers, robustness tooling, and honest FastAPI serving, critical empirical limitations remain:
 \begin{enumerate}
-    \item \textbf{Synthetic fixture evaluations only:} Because licensed FF++, Celeb-DF v2, and DFDC video corpora are not present on disk, all logged JSON/CSV metrics reflect tiny synthetic-crop splits (\SplitGrandTotal\ frames; 16--24 cross-dataset images; 4--6 sequences), yielding chance-level AUCs and high variance.
-    \item \textbf{Unexecuted real-dataset baselines and ablations:} VGG-16, ResNet-50, EfficientNet-B4+FFT, Xception+FFT, Late Fusion, and Hybrid models, along with 3-seed controlled ablations ($S \in \{42, 101, 202\}$), 25-epoch $T=16$ GPU training schedules, and JPEG/blur robustness curves, are verified via automated tests on synthetic manifests but have not yet been benchmarked on full real corpora ($\ge 500$ videos/class).
+    \item \textbf{Real-dataset benchmarks pending:} Licensed FF++, Celeb-DF v2, and DFDC corpora are not stored in this repository, so full-scale accuracy, AUC, EER, ECE, and 95\% bootstrap confidence intervals on real videos remain unexecuted.
+    \item \textbf{Unexecuted multi-model and robustness sweeps:} Peer baselines (VGG-16, ResNet-50, EfficientNet-B4+FFT, Xception+FFT, Late Fusion, Hybrid), 3-seed ablations ($S \in \{42, 101, 202\}$), and JPEG/blur robustness curves are validated via unit tests on temporary fixtures rather than full GPU runs.
     \item \textbf{Extreme low-bitrate compression:} Heavy re-encoding below 240p strongly attenuates high-frequency Fourier energy, reducing spectral signal-to-noise ratio.
-    \item \textbf{Visual-only scope and generator coverage:} The deployed classifier inspects visual tracks only without audio-visual lip-synchronization checks, and real-world generalization against newer latent-diffusion and neural avatar pipelines remains empirically untested.
+    \item \textbf{Visual-only scope and generator coverage:} The deployed classifier inspects visual tracks only without audio-visual lip-synchronization checks, and generalization against newer latent-diffusion and neural avatar pipelines remains empirically untested.
 \end{enumerate}
 
 \section{Applications and Ethical Considerations}
 The deployed FastAPI + React system is engineered as forensic decision support for journalism screening, platform moderation triage, and identity-verification review rather than autonomous adjudication. Combining localized Grad-CAM overlays, frame-level temporal attention weights, ECE tracking, and an explicit \texttt{Suspicious} uncertainty zone ($0.25 < P(\text{Fake}) < 0.75$) mitigates overconfident false accusations when models face unseen compression or uncalibrated domain shifts.
 
 \section{Conclusion and Future Work}
-This work aligned the DeepFake detection codebase and manuscript so every architectural claim, hyperparameter, and numerical result matches logged repository artifacts. On the spatial--spectral--temporal side, the system pairs 5-point MTCNN alignment ($299 \times 299$), radial high-pass 2D-FFT ($\text{cutoff\_ratio}=0.15$), a 4-channel XceptionNet backbone, a 2-layer Bi-LSTM with additive temporal attention, Grad-CAM on \texttt{\GradCamLayer}, and a FastAPI + React 18 / Vite 5 web interface. On the empirical side, logged synthetic runs establish reproducible baseline losses, pinpoint why chance-level AUCs (\BaselineTestAuc) and degenerate small-$n$ AUCs (\CrossHybCFortyAuc--\CrossHybDfdcAuc) arise, and motivate the implemented identity-disjoint pipelines, sanity gates, 3-seed ablations, and $\ge 500$-video/class generalization benchmarks. Immediate future work executes those implemented pipelines on full licensed FF++, Celeb-DF v2, and DFDC corpora on GPU hardware and extends detection with audio-visual MFCC synchronization checks.
+This work aligned the DeepFake detection repository and manuscript under strict no-fabrication rules. On the engineering side, Phase~1 delivers strict 5-column raw manifest ingestion (\texttt{data/raw/manifest.csv}), $T=16$ MTCNN 5-point similarity alignment ($299 \times 299$) with cached FFT spectral maps, Union-Find identity-disjoint 80:10:10 splitting with $\ge 100$ videos/class enforcement, per-source accounting, and complete synthetic-fixture quarantine. Phase~2 pairs frame-level Xception (RGB) training (\texttt{AdamW} $\text{lr}=10^{-4}$, cosine schedule, seed $42$) with 64-frame overfit verification, an 8-step ordered chance-AUC diagnostic suite, raw prediction logging (\texttt{results/preds\_baseline.csv}, \texttt{results/baseline.json}), and a $>0.80$ validation AUC acceptance gate, alongside Grad-CAM on \texttt{\GradCamLayer} and a FastAPI + React 18 / Vite 5 application. Immediate future work executes Phase~1--4 pipelines on real DFDC, Celeb-DF v2, and FF++ corpora on GPU hardware to populate empirical tables and extends detection with audio-visual MFCC synchronization checks.
 
 \section*{Acknowledgment}
 The authors thank Prof.~Saurabh Chandra and the Department of Computer Science and Engineering, KIET Group of Institutions, Ghaziabad, for technical guidance and support.
