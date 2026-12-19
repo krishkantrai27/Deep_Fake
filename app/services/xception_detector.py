@@ -654,6 +654,15 @@ def _load_cached_detector(
 
         return ProposedHybridDetector.from_checkpoint(checkpoint_file, device=device)
 
+    if (
+        "model_name" in checkpoint
+        and "model_state_dict" in checkpoint
+        and "calibration" not in checkpoint
+    ):
+        from app.services.trained_detector import TrainedSpatialDetector
+
+        return TrainedSpatialDetector.from_checkpoint(checkpoint_file, device=device)
+
     validate_checkpoint_contract(checkpoint)
 
     try:

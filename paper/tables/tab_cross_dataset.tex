@@ -1,14 +1,17 @@
 \begin{table*}[t]
-\caption{Cross-Dataset Generalization and Calibration Status (Real Data Only; Synthetic Fixtures Quarantined)}
+\caption{Cross-Source Generalization and Calibration (Sets with $\ge 200$ Samples per Class; 95\% Bootstrap AUC CI)}
 \label{tab:cross_dataset}
 \centering
-\begin{tabular}{llccccccc}
+\begin{tabular}{llccccc}
 \toprule
-\textbf{Model} & \textbf{Evaluation Set} & \textbf{Samples} & \textbf{Acc.} & \textbf{AUC} & \textbf{EER} & \textbf{F1} & \textbf{ECE} & \textbf{Brier} \\
+\textbf{Model} & \textbf{Target Source} & \textbf{Test (R/F)} & \textbf{AUC [95\% CI]} & \textbf{EER} & \textbf{ECE} & \textbf{Brier} \\
 \midrule
-Baseline (RGB) & Real corpora (FF++/Celeb-DF/DFDC) & Pending & -- & -- & -- & -- & -- & -- \\
-Fusion (RGB+FFT) & Real corpora (FF++/Celeb-DF/DFDC) & Pending & -- & -- & -- & -- & -- & -- \\
-Hybrid (Proposed) & Real corpora (FF++/Celeb-DF/DFDC) & Pending & -- & -- & -- & -- & -- & -- \\
+ResNet-50 & Cross-Source Target ($\ge 200$/class) & Pending & -- & -- & -- & -- \\
+Xception (RGB) & Cross-Source Target ($\ge 200$/class) & Pending & -- & -- & -- & -- \\
+Xception + FFT & Cross-Source Target ($\ge 200$/class) & Pending & -- & -- & -- & -- \\
+EfficientNet-B0/B4 + FFT & Cross-Source Target ($\ge 200$/class) & Pending & -- & -- & -- & -- \\
+Late Fusion & Cross-Source Target ($\ge 200$/class) & Pending & -- & -- & -- & -- \\
+Hybrid (Video Only) & Cross-Source Target ($\ge 200$/class) & Pending & -- & -- & -- & -- \\
 \bottomrule
 \end{tabular}
 \end{table*}

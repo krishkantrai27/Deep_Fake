@@ -68,6 +68,7 @@ def _evaluate_perturbed(
     data_root: str | Path | None = None,
     n_bootstrap: int = 1000,
     seed: int = config.SEED,
+    use_amp: bool | None = None,
 ) -> dict[str, Any]:
     spec = get_model_spec(model_name)
     torch_device = torch.device(device)
@@ -97,7 +98,13 @@ def _evaluate_perturbed(
         )
 
     loader = DataLoader(ds, batch_size=min(batch_size, max(len(ds), 1)), shuffle=False)
-    eval_out = evaluate_baseline(model, loader, device=torch_device, compute_roc=False)
+    eval_out = evaluate_baseline(
+        model,
+        loader,
+        device=torch_device,
+        compute_roc=False,
+        use_amp=use_amp,
+    )
     video_preds = eval_out.get("video_predictions", [])
     video_metrics = eval_out.get("video_metrics", {})
     counts = count_videos_and_frames(records)
@@ -122,6 +129,7 @@ def _evaluate_perturbed(
         "auc_ci_high": ci_high,
         "eer": video_metrics.get("eer", 0.5),
         "ece": video_metrics.get("ece", 0.0),
+        "brier": video_metrics.get("brier", 0.0),
         "videos_total": counts["videos_total"],
         "videos_real": counts["videos_real"],
         "videos_fake": counts["videos_fake"],
@@ -195,13 +203,30 @@ def run_robustness_curves(
     data_root: str | Path | None = None,
     n_bootstrap: int = 1000,
     seed: int = config.SEED,
+    source_kinds: Sequence[str] | None = None,
+    use_amp: bool | None = None,
 ) -> dict[str, Any]:
     """Evaluate all models across JPEG-quality and Gaussian blur degradation sweeps."""
     if not records:
         raise ValueError("Robustness evaluation requires non-empty records.")
 
+    is_image_only = (
+        not any(str(k).strip().lower() == "video" for k in source_kinds)
+        if source_kinds is not None
+        else all(str(rec.compression).strip().lower() == "image" for rec in records)
+    )
+
     rows: list[dict[str, Any]] = []
+    skipped_models: dict[str, dict[str, Any]] = {}
     for model_name, model in models_by_name.items():
+        if get_model_spec(model_name).is_temporal and is_image_only:
+            skipped_models[model_name] = {
+                "model_name": model_name,
+                "status": "not_applicable",
+                "skipped": True,
+                "reason": "Source is image-only; temporal models are not applicable.",
+            }
+            continue
         for q in jpeg_qualities:
             metrics = _evaluate_perturbed(
                 model,
@@ -215,6 +240,7 @@ def run_robustness_curves(
                 data_root=data_root,
                 n_bootstrap=n_bootstrap,
                 seed=seed,
+                use_amp=use_amp,
             )
             rows.append({
                 "model": model_name,
@@ -236,6 +262,7 @@ def run_robustness_curves(
                 data_root=data_root,
                 n_bootstrap=n_bootstrap,
                 seed=seed,
+                use_amp=use_amp,
             )
             rows.append({
                 "model": model_name,
@@ -260,6 +287,7 @@ def run_robustness_curves(
         "auc_ci_high",
         "eer",
         "ece",
+        "brier",
         "videos_total",
         "videos_real",
         "videos_fake",
@@ -289,6 +317,7 @@ def run_robustness_curves(
         "n_bootstrap": n_bootstrap,
         "seed": seed,
         "results": rows,
+        "skipped_models": skipped_models,
         "csv_path": str(csv_path),
         "jpeg_plot": str(jpeg_png),
         "blur_plot": str(blur_png),

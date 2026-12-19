@@ -6,8 +6,11 @@ from typing import Callable
 import torch.nn as nn
 
 from models.efficientnet_model import (
+    EfficientNetB0FFTSpatialCNN,
     EfficientNetB4FFTSpatialCNN,
+    create_efficientnet_b0_fft_model,
     create_efficientnet_b4_fft_model,
+    select_efficientnet_fft_model,
 )
 from models.hybrid import (
     BILSTM_HIDDEN,
@@ -79,14 +82,22 @@ ABLATION_MODEL_REGISTRY: dict[str, ModelSpec] = {
     ),
 }
 
+VARIANT_MODEL_REGISTRY: dict[str, ModelSpec] = {
+    "efficientnet_b0_fft": ModelSpec(
+        "efficientnet_b0_fft", 4, False, create_efficientnet_b0_fft_model
+    ),
+}
+
 
 def get_model_spec(model_name: str) -> ModelSpec:
-    """Return ModelSpec from either baseline or ablation registries."""
+    """Return ModelSpec from baseline, ablation, or variant registries."""
     if model_name in MODEL_REGISTRY:
         return MODEL_REGISTRY[model_name]
     if model_name in ABLATION_MODEL_REGISTRY:
         return ABLATION_MODEL_REGISTRY[model_name]
-    available = sorted({*MODEL_REGISTRY, *ABLATION_MODEL_REGISTRY})
+    if model_name in VARIANT_MODEL_REGISTRY:
+        return VARIANT_MODEL_REGISTRY[model_name]
+    available = sorted({*MODEL_REGISTRY, *ABLATION_MODEL_REGISTRY, *VARIANT_MODEL_REGISTRY})
     raise ValueError(f"Unknown model {model_name!r}; expected one of {available}")
 
 
@@ -102,6 +113,7 @@ __all__ = [
     "BILSTM_LAYERS",
     "BaselineSpatialCNN",
     "DROPOUT_RATE",
+    "EfficientNetB0FFTSpatialCNN",
     "EfficientNetB4FFTSpatialCNN",
     "FourChannelSpatialCNN",
     "HybridModel",
@@ -118,10 +130,12 @@ __all__ = [
     "T_CPU",
     "T_GPU",
     "TemporalAttentionPool",
+    "VARIANT_MODEL_REGISTRY",
     "VGG16SpatialCNN",
     "create_4channel_model",
     "create_baseline_model",
     "create_detector_model",
+    "create_efficientnet_b0_fft_model",
     "create_efficientnet_b4_fft_model",
     "create_fft_fusion_model",
     "create_hybrid_mean_pool_model",
@@ -133,5 +147,6 @@ __all__ = [
     "create_vgg16_model",
     "default_sequence_length",
     "get_model_spec",
+    "select_efficientnet_fft_model",
     "validate_checkpoint_contract",
 ]

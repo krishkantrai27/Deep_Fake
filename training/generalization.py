@@ -32,6 +32,7 @@ from training.evaluation import evaluate_baseline
 from training.metrics import bootstrap_auc_ci, save_raw_predictions_csv
 
 MIN_CROSS_DATASET_VIDEOS_PER_CLASS = 500
+MIN_CROSS_SOURCE_SAMPLES_PER_CLASS = 200
 
 
 def assert_ffpp_c23_only_train_split(train_records: Sequence[ManifestRecord]) -> None:
@@ -253,6 +254,7 @@ def evaluate_model_with_ci(
     data_root: str | Path | None = None,
     n_bootstrap: int = 1000,
     seed: int = config.SEED,
+    use_amp: bool | None = None,
 ) -> dict[str, Any]:
     """Evaluate a model on records returning video-level metrics, sample counts, and 95% AUC CI."""
     spec = get_model_spec(model_name)
@@ -281,7 +283,13 @@ def evaluate_model_with_ci(
         )
 
     loader = DataLoader(ds, batch_size=min(batch_size, max(len(ds), 1)), shuffle=False)
-    eval_out = evaluate_baseline(model, loader, device=torch_device, compute_roc=False)
+    eval_out = evaluate_baseline(
+        model,
+        loader,
+        device=torch_device,
+        compute_roc=False,
+        use_amp=use_amp,
+    )
     video_preds = eval_out.get("video_predictions", [])
     video_metrics = eval_out.get("video_metrics", {})
     counts = count_videos_and_frames(records)
@@ -307,6 +315,7 @@ def evaluate_model_with_ci(
         "auc_ci_high": ci_high,
         "eer": video_metrics.get("eer", 0.5),
         "ece": video_metrics.get("ece", 0.0),
+        "brier": video_metrics.get("brier", 0.0),
         "confusion_matrix": video_metrics.get("confusion_matrix", {}),
         "videos_total": counts["videos_total"],
         "videos_real": counts["videos_real"],
@@ -399,6 +408,7 @@ def run_generalization_benchmark(
                 "auc_ci_high": res["auc_ci_high"],
                 "eer": res["eer"],
                 "ece": res["ece"],
+                "brier": res["brier"],
                 "videos_total": res["videos_total"],
                 "videos_real": res["videos_real"],
                 "videos_fake": res["videos_fake"],
@@ -423,6 +433,7 @@ def run_generalization_benchmark(
         "auc_ci_high",
         "eer",
         "ece",
+        "brier",
         "videos_total",
         "videos_real",
         "videos_fake",
@@ -448,6 +459,168 @@ def run_generalization_benchmark(
         "csv_path": str(csv_path),
     }
     json_path = r_dir / "generalization.json"
+    json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return payload
+
+
+def run_cross_source_evaluation(
+    train_source_name: str,
+    target_sources: Mapping[str, Sequence[ManifestRecord]],
+    models_by_name: Mapping[str, nn.Module],
+    *,
+    train_records: Sequence[ManifestRecord] | None = None,
+    source_kinds: Mapping[str, str] | None = None,
+    results_dir: str | Path = config.RESULTS_DIR,
+    device: str = "cpu",
+    batch_size: int = 16,
+    seq_len: int | None = None,
+    image_size: int = config.IMAGE_SIZE,
+    data_root: str | Path | None = None,
+    min_samples_per_class: int = MIN_CROSS_SOURCE_SAMPLES_PER_CLASS,
+    n_bootstrap: int = 1000,
+    seed: int = config.SEED,
+    use_amp: bool | None = None,
+) -> dict[str, Any]:
+    """Evaluate source-A trained models on target source(s) B with >=200/class main-table filter."""
+    if not target_sources:
+        raise ValueError("At least one target source is required for cross-source evaluation.")
+
+    sample_counts: dict[str, dict[str, Any]] = {}
+    resolved_kinds: dict[str, str] = {}
+    for ds_name, records in target_sources.items():
+        if not records:
+            raise ValueError(f"Target source {ds_name!r} has no records.")
+        if train_records:
+            verify_no_identity_leakage({"train": train_records, ds_name: records})
+        counts = count_videos_and_frames(records)
+        sample_counts[ds_name] = counts
+        if source_kinds and ds_name in source_kinds:
+            resolved_kinds[ds_name] = str(source_kinds[ds_name]).strip().lower()
+        elif all(str(r.compression).strip().lower() == "image" for r in records):
+            resolved_kinds[ds_name] = "image"
+        else:
+            resolved_kinds[ds_name] = "video"
+        print(
+            f"[cross_source:{ds_name}] kind={resolved_kinds[ds_name]} | "
+            f"samples(total={counts['videos_total']}, real={counts['videos_real']}, fake={counts['videos_fake']}) | "
+            f"frames(total={counts['frames_total']}, real={counts['frames_real']}, fake={counts['frames_fake']})"
+        )
+
+    r_dir = Path(results_dir)
+    pred_dir = r_dir / "predictions"
+    main_table: list[dict[str, Any]] = []
+    dropped_below_min_samples: list[dict[str, Any]] = []
+    skipped_temporal: list[dict[str, Any]] = []
+
+    for model_name, model in models_by_name.items():
+        spec = get_model_spec(model_name)
+        for ds_name, records in target_sources.items():
+            target_kind = resolved_kinds[ds_name]
+            counts = sample_counts[ds_name]
+            if spec.is_temporal and target_kind != "video":
+                skipped_temporal.append(
+                    {
+                        "model": model_name,
+                        "train_source": train_source_name,
+                        "eval_source": ds_name,
+                        "target_kind": target_kind,
+                        "status": "not_applicable",
+                        "skipped": True,
+                        "reason": "Target source is image-only; temporal models are not applicable.",
+                    }
+                )
+                continue
+
+            res = evaluate_model_with_ci(
+                model,
+                model_name,
+                records,
+                device=device,
+                batch_size=batch_size,
+                seq_len=seq_len,
+                image_size=image_size,
+                data_root=data_root,
+                n_bootstrap=n_bootstrap,
+                seed=seed,
+                use_amp=use_amp,
+            )
+            slug = ds_name.lower().replace(" ", "_").replace("+", "p")
+            pred_csv = save_raw_predictions_csv(
+                res["video_predictions"],
+                pred_dir / f"cross_{model_name}_{slug}_predictions.csv",
+            )
+            row = {
+                "model": model_name,
+                "train_source": train_source_name,
+                "eval_source": ds_name,
+                "target_kind": target_kind,
+                "accuracy": res["accuracy"],
+                "precision": res["precision"],
+                "recall": res["recall"],
+                "f1": res["f1"],
+                "auc": res["auc"],
+                "auc_ci_low": res["auc_ci_low"],
+                "auc_ci_high": res["auc_ci_high"],
+                "eer": res["eer"],
+                "ece": res["ece"],
+                "brier": res["brier"],
+                "samples_total": res["videos_total"],
+                "samples_real": res["videos_real"],
+                "samples_fake": res["videos_fake"],
+                "frames_total": res["frames_total"],
+                "predictions_csv": str(pred_csv),
+            }
+            if min(counts["videos_real"], counts["videos_fake"]) < min_samples_per_class:
+                row["dropped_reason"] = (
+                    f"fewer than {min_samples_per_class} test samples per class "
+                    f"(real={counts['videos_real']}, fake={counts['videos_fake']})"
+                )
+                dropped_below_min_samples.append(row)
+            else:
+                main_table.append(row)
+
+    r_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = r_dir / "cross_source_main_table.csv"
+    csv_fields = [
+        "model",
+        "train_source",
+        "eval_source",
+        "target_kind",
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+        "auc",
+        "auc_ci_low",
+        "auc_ci_high",
+        "eer",
+        "ece",
+        "brier",
+        "samples_total",
+        "samples_real",
+        "samples_fake",
+        "frames_total",
+        "predictions_csv",
+    ]
+    with csv_path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=csv_fields)
+        writer.writeheader()
+        for row in main_table:
+            writer.writerow({k: row[k] for k in csv_fields})
+
+    payload = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "train_source": train_source_name,
+        "min_samples_per_class_for_main_table": min_samples_per_class,
+        "n_bootstrap": n_bootstrap,
+        "seed": seed,
+        "sample_counts": sample_counts,
+        "main_table": main_table,
+        "dropped_below_min_samples": dropped_below_min_samples,
+        "skipped_temporal": skipped_temporal,
+        "main_table_csv": str(csv_path),
+    }
+    json_path = r_dir / "cross_source_evaluation.json"
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return payload
 

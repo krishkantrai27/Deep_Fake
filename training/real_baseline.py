@@ -127,7 +127,8 @@ def assert_non_synthetic_splits(splits: Mapping[str, Sequence[ManifestRecord]]) 
         )
 
 
-def run_real_baseline_xception(
+def _run_single_real_model(
+    model_name: str,
     *,
     splits_dir: str | Path = config.SPLITS_DIR,
     data_root: str | Path = config.BASE_DIR,
@@ -149,10 +150,13 @@ def run_real_baseline_xception(
     enforce_gate_3: bool = False,
     min_val_auc: float = GATE3_MIN_VAL_AUC,
     overfit_passed: bool | None = None,
-    artifact_tag: str = "real_baseline_xception",
+    artifact_tag: str | None = None,
     write_canonical_baseline: bool = True,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 1,
 ) -> dict[str, Any]:
-    """Train Xception RGB with validation-AUC early stopping and held-out test bootstrap CIs."""
+    """Train a frame-level baseline with validation early stopping, Gate 3 check, and test CIs."""
+    resolved_tag = artifact_tag or f"real_baseline_{model_name}"
     min_videos = SMALL_MIN_VIDEOS_PER_CLASS if small else MIN_VIDEOS_PER_CLASS
     splits = load_strict_splits(
         splits_dir,
@@ -166,9 +170,13 @@ def run_real_baseline_xception(
         check_frame_hashes=True,
     )
 
-    canonical_preds_csv = Path(results_dir) / "preds_baseline.csv" if write_canonical_baseline else None
+    canonical_preds_csv = (
+        Path(results_dir) / ("preds_baseline.csv" if model_name == "xception" else f"preds_{model_name}.csv")
+        if write_canonical_baseline
+        else None
+    )
     payload = train_single_baseline(
-        "xception",
+        model_name,
         splits,
         epochs=epochs,
         batch_size=batch_size,
@@ -183,10 +191,12 @@ def run_real_baseline_xception(
         weights_dir=weights_dir,
         results_dir=results_dir,
         enforce_sanity_gate=enforce_sanity_gate,
-        artifact_tag=artifact_tag,
+        artifact_tag=resolved_tag,
         early_stopping_patience=patience,
         n_bootstrap=n_bootstrap,
         frame_preds_csv_path=canonical_preds_csv,
+        use_amp=use_amp,
+        grad_accum_steps=grad_accum_steps,
     )
 
     video_m = payload.get("video_metrics", {})
@@ -217,32 +227,172 @@ def run_real_baseline_xception(
     )
     enriched["gate_3"] = gate_3
 
-    out_json = Path(results_dir) / f"{artifact_tag}.json"
+    out_json = Path(results_dir) / f"{resolved_tag}.json"
     out_json.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
-    if write_canonical_baseline and artifact_tag != "baseline":
+    if write_canonical_baseline and model_name == "xception" and resolved_tag != "baseline":
         baseline_json = Path(results_dir) / "baseline.json"
         baseline_json.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
 
     if enforce_gate_3 and not gate_3["passed"]:
         raise Gate3FailedError(
-            f"GATE 3 FAILED ({gate_3['status']}): {gate_3['diagnosis']} "
+            f"GATE 3 FAILED for {model_name} ({gate_3['status']}): {gate_3['diagnosis']} "
             f"best_val_auc={gate_3['best_val_auc']:.4f}"
         )
 
     return enriched
 
 
+def run_real_baseline_xception(
+    *,
+    splits_dir: str | Path = config.SPLITS_DIR,
+    data_root: str | Path = config.BASE_DIR,
+    weights_dir: str | Path = config.WEIGHTS_DIR,
+    results_dir: str | Path = config.RESULTS_DIR,
+    small: bool = False,
+    epochs: int = 25,
+    batch_size: int = 16,
+    lr: float = 1e-4,
+    weight_decay: float = 1e-5,
+    seed: int = 42,
+    device: str = config.DEVICE,
+    image_size: int = 299,
+    pretrained: bool = True,
+    workers: int = 0,
+    patience: int = 5,
+    n_bootstrap: int = 1000,
+    enforce_sanity_gate: bool = True,
+    enforce_gate_3: bool = False,
+    min_val_auc: float = GATE3_MIN_VAL_AUC,
+    overfit_passed: bool | None = None,
+    artifact_tag: str = "real_baseline_xception",
+    write_canonical_baseline: bool = True,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 1,
+) -> dict[str, Any]:
+    """Train Xception RGB with validation-AUC early stopping and held-out test bootstrap CIs."""
+    return _run_single_real_model(
+        "xception",
+        splits_dir=splits_dir,
+        data_root=data_root,
+        weights_dir=weights_dir,
+        results_dir=results_dir,
+        small=small,
+        epochs=epochs,
+        batch_size=batch_size,
+        lr=lr,
+        weight_decay=weight_decay,
+        seed=seed,
+        device=device,
+        image_size=image_size,
+        pretrained=pretrained,
+        workers=workers,
+        patience=patience,
+        n_bootstrap=n_bootstrap,
+        enforce_sanity_gate=enforce_sanity_gate,
+        enforce_gate_3=enforce_gate_3,
+        min_val_auc=min_val_auc,
+        overfit_passed=overfit_passed,
+        artifact_tag=artifact_tag,
+        write_canonical_baseline=write_canonical_baseline,
+        use_amp=use_amp,
+        grad_accum_steps=grad_accum_steps,
+    )
+
+
+def run_phase2_baselines(
+    *,
+    models: Sequence[str] = ("xception", "xception_fft"),
+    splits_dir: str | Path = config.SPLITS_DIR,
+    data_root: str | Path = config.BASE_DIR,
+    weights_dir: str | Path = config.WEIGHTS_DIR,
+    results_dir: str | Path = config.RESULTS_DIR,
+    small: bool = False,
+    epochs: int = 25,
+    batch_size: int = 16,
+    lr: float = 1e-4,
+    weight_decay: float = 1e-5,
+    seed: int = 42,
+    device: str = config.DEVICE,
+    image_size: int = 299,
+    pretrained: bool = True,
+    workers: int = 0,
+    patience: int = 5,
+    n_bootstrap: int = 1000,
+    enforce_sanity_gate: bool = True,
+    enforce_gate_3: bool = True,
+    min_val_auc: float = GATE3_MIN_VAL_AUC,
+    overfit_passed: bool | None = None,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 2,
+) -> dict[str, Any]:
+    """Train frame-level Xception RGB and Xception+FFT baselines with AMP, grad accum, and AUC gate."""
+    per_model: dict[str, Any] = {}
+    failed_models: list[str] = []
+    for model_name in models:
+        res = _run_single_real_model(
+            model_name,
+            splits_dir=splits_dir,
+            data_root=data_root,
+            weights_dir=weights_dir,
+            results_dir=results_dir,
+            small=small,
+            epochs=epochs,
+            batch_size=batch_size,
+            lr=lr,
+            weight_decay=weight_decay,
+            seed=seed,
+            device=device,
+            image_size=image_size,
+            pretrained=pretrained,
+            workers=workers,
+            patience=patience,
+            n_bootstrap=n_bootstrap,
+            enforce_sanity_gate=enforce_sanity_gate,
+            enforce_gate_3=False,
+            min_val_auc=min_val_auc,
+            overfit_passed=overfit_passed,
+            artifact_tag=f"real_baseline_{model_name}",
+            write_canonical_baseline=True,
+            use_amp=use_amp,
+            grad_accum_steps=grad_accum_steps,
+        )
+        per_model[model_name] = res
+        if not res["gate_3"]["passed"]:
+            failed_models.append(f"{model_name} (best_val_auc={res['gate_3']['best_val_auc']:.4f})")
+
+    summary = {
+        "models": per_model,
+        "all_passed": len(failed_models) == 0,
+        "min_val_auc": min_val_auc,
+        "failed_models": failed_models,
+    }
+    summary_path = Path(results_dir) / "phase2_baselines_summary.json"
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    if enforce_gate_3 and failed_models:
+        raise Gate3FailedError(
+            "GATE 3 FAILED: validation AUC below "
+            f"{min_val_auc:.2f} for: " + ", ".join(failed_models)
+        )
+
+    return summary
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Phase 2.2 real-data frame-level Xception RGB baseline training and evaluation."
+        description="Phase 2 real-data frame-level Xception (RGB) and Xception+FFT baseline training."
     )
     parser.add_argument("--splits-dir", type=Path, default=config.SPLITS_DIR)
     parser.add_argument("--data-root", type=Path, default=config.BASE_DIR)
     parser.add_argument("--weights-dir", type=Path, default=config.WEIGHTS_DIR)
     parser.add_argument("--results-dir", type=Path, default=config.RESULTS_DIR)
+    parser.add_argument("--models", nargs="+", default=["xception", "xception_fft"])
     parser.add_argument("--small", action="store_true")
     parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--grad-accum-steps", type=int, default=2)
+    parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=1e-5)
     parser.add_argument("--seed", type=int, default=42)
@@ -256,38 +406,70 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--min-val-auc", type=float, default=GATE3_MIN_VAL_AUC)
     parser.add_argument("--overfit-passed", action="store_true")
     parser.add_argument("--skip-gate-3", action="store_true")
-    parser.add_argument("--artifact-tag", type=str, default="real_baseline_xception")
+    parser.add_argument("--artifact-tag", type=str, default=None)
     args = parser.parse_args(argv)
 
     try:
-        result = run_real_baseline_xception(
-            splits_dir=args.splits_dir,
-            data_root=args.data_root,
-            weights_dir=args.weights_dir,
-            results_dir=args.results_dir,
-            small=args.small,
-            epochs=args.epochs,
-            batch_size=args.batch_size,
-            lr=args.lr,
-            weight_decay=args.weight_decay,
-            seed=args.seed,
-            device=args.device,
-            image_size=args.image_size,
-            pretrained=not args.no_pretrained,
-            workers=args.workers,
-            patience=args.patience,
-            n_bootstrap=args.n_bootstrap,
-            enforce_sanity_gate=not args.allow_chance_auc,
-            enforce_gate_3=False,
-            min_val_auc=args.min_val_auc,
-            overfit_passed=True if args.overfit_passed else None,
-            artifact_tag=args.artifact_tag,
-        )
+        if len(args.models) == 1 and args.artifact_tag:
+            result = _run_single_real_model(
+                args.models[0],
+                splits_dir=args.splits_dir,
+                data_root=args.data_root,
+                weights_dir=args.weights_dir,
+                results_dir=args.results_dir,
+                small=args.small,
+                epochs=args.epochs,
+                batch_size=args.batch_size,
+                lr=args.lr,
+                weight_decay=args.weight_decay,
+                seed=args.seed,
+                device=args.device,
+                image_size=args.image_size,
+                pretrained=not args.no_pretrained,
+                workers=args.workers,
+                patience=args.patience,
+                n_bootstrap=args.n_bootstrap,
+                enforce_sanity_gate=not args.allow_chance_auc,
+                enforce_gate_3=False,
+                min_val_auc=args.min_val_auc,
+                overfit_passed=True if args.overfit_passed else None,
+                artifact_tag=args.artifact_tag,
+                use_amp=False if args.no_amp else None,
+                grad_accum_steps=args.grad_accum_steps,
+            )
+            passed = bool(result["gate_3"]["passed"])
+        else:
+            result = run_phase2_baselines(
+                models=args.models,
+                splits_dir=args.splits_dir,
+                data_root=args.data_root,
+                weights_dir=args.weights_dir,
+                results_dir=args.results_dir,
+                small=args.small,
+                epochs=args.epochs,
+                batch_size=args.batch_size,
+                lr=args.lr,
+                weight_decay=args.weight_decay,
+                seed=args.seed,
+                device=args.device,
+                image_size=args.image_size,
+                pretrained=not args.no_pretrained,
+                workers=args.workers,
+                patience=args.patience,
+                n_bootstrap=args.n_bootstrap,
+                enforce_sanity_gate=not args.allow_chance_auc,
+                enforce_gate_3=False,
+                min_val_auc=args.min_val_auc,
+                overfit_passed=True if args.overfit_passed else None,
+                use_amp=False if args.no_amp else None,
+                grad_accum_steps=args.grad_accum_steps,
+            )
+            passed = bool(result["all_passed"])
     except (SanityGateError, Gate3FailedError) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
-    if not args.skip_gate_3 and not result["gate_3"]["passed"]:
+    if not args.skip_gate_3 and not passed:
         return 1
     return 0
 

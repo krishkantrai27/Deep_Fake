@@ -1,16 +1,17 @@
-\begin{table}[t]
-\caption{In-Domain Baseline and Ablation Results (Real Runs Only; No Synthetic Data)}
+\begin{table*}[t]
+\caption{Multi-Seed Model Comparison, Calibration, and Single-Change Ablations (Mean $\pm$ Std Across Logged Runs)}
 \label{tab:ablation}
 \centering
-\begin{tabular}{lccccc}
+\begin{tabular}{lcccc}
 \toprule
-\textbf{Model} & \textbf{Train} & \textbf{Val} & \textbf{Test} & \textbf{Test} & \textbf{$\Delta$ Train} \\
- & \textbf{Loss} & \textbf{Loss} & \textbf{Loss} & \textbf{AUC} & \textbf{Loss} \\
+\textbf{Model / Ablation} & \textbf{AUC} & \textbf{F1} & \textbf{ECE} & \textbf{Brier} \\
 \midrule
-Baseline Xception (RGB, \texttt{baseline.json}) & Pending & Pending & Pending & Pending & -- \\
-RGB Baseline (3-Seed Ablation) & Pending & Pending & Pending & Pending & -- \\
-RGB + 2D-FFT (3-Seed Ablation) & Pending & Pending & Pending & Pending & -- \\
-Hybrid Bi-LSTM + Attn (\texttt{hybrid.json}) & Pending & Pending & Pending & Pending & -- \\
+ResNet-50 & Pending & Pending & Pending & Pending \\
+Xception (RGB) & Pending & Pending & Pending & Pending \\
+Xception + FFT & Pending & Pending & Pending & Pending \\
+EfficientNet-B0/B4 + FFT & Pending & Pending & Pending & Pending \\
+Late Fusion & Pending & Pending & Pending & Pending \\
+Hybrid Bi-LSTM + Attn & Pending & Pending & Pending & Pending \\
 \bottomrule
 \end{tabular}
-\end{table}
+\end{table*}

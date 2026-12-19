@@ -1,0 +1,61 @@
+defaults:
+  cache_dir: ${DEEPTRACE_CACHE_DIR:-/kaggle/working/cache}
+  splits_dir: splits
+  manifests_dir: data/manifests
+  target_size: 299
+  cutoff_ratio: 0.15
+  min_valid_frames: 8
+  max_class_drop_rate: 0.25
+  balance_classes: false
+  max_videos_per_class: 500
+  max_images_per_class: 5000
+  max_frames_per_video: 16
+  split_seed: 42
+  split_strategy: stratified_group_5fold
+  n_folds: 5
+  min_test_real_videos: 10
+
+sources:
+  - name: dfdc_train_sample
+    enabled: true
+    kind: video
+    path: ${DFDC_SAMPLE_ROOT:-/kaggle/input/deepfake-detection-challenge/train_sample_videos}
+    hf_dataset_id: null
+    license_note: "Kaggle DeepFake Detection Challenge (DFDC) train_sample_videos (400 videos: 77 REAL, 323 FAKE); test_videos is unlabeled and excluded."
+    max_videos_per_class: 500
+    max_frames_per_video: 16
+    split_seed: 42
+    has_group_ids: true
+    balance_classes: false
+    split_strategy: stratified_group_5fold
+    n_folds: 5
+    min_test_real_videos: 10
+
+  - name: celeb_df_v2
+    enabled: false
+    kind: video
+    path: ${CELEBDF_ROOT:-/kaggle/input/celeb-df-v2}
+    hf_dataset_id: null
+    license_note: "Celeb-DF v2 Academic Research License (non-commercial research only); enable for cross-source testing."
+    max_videos_per_class: 500
+    max_frames_per_video: 16
+    split_seed: 42
+    has_group_ids: true
+    balance_classes: true
+    split_strategy: identity_disjoint_80_10_10
+
+  - name: hf_deepfake_vs_real
+    enabled: false
+    kind: image
+    path: null
+    hf_dataset_id: prithivMLmods/Deepfake-vs-Real-60K
+    hf_split: train
+    license_note: "Public Hugging Face image dataset (verify upstream dataset card license before redistribution); no identity or source-media group IDs provided."
+    max_videos_per_class: 5000
+    max_images_per_class: 5000
+    max_frames_per_video: 1
+    split_seed: 42
+    has_group_ids: false
+    balance_classes: true
+    shuffle_buffer_size: 1000
+    max_stream_scan: 50000

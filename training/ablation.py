@@ -12,7 +12,12 @@ from typing import Any, Sequence
 
 import config
 from datasets.ingest import ManifestRecord
-from training.train_baselines import load_strict_splits, train_single_baseline
+from models import get_model_spec
+from training.train_baselines import (
+    _infer_source_kinds_from_splits,
+    load_strict_splits,
+    train_single_baseline,
+)
 
 DEFAULT_ABLATION_SEEDS: tuple[int, ...] = (42, 101, 202)
 METRIC_KEYS: tuple[str, ...] = (
@@ -23,6 +28,7 @@ METRIC_KEYS: tuple[str, ...] = (
     "auc",
     "eer",
     "ece",
+    "brier",
     "loss",
 )
 
@@ -126,6 +132,11 @@ def run_single_ablation(
     weights_dir: str | Path = config.WEIGHTS_DIR,
     results_dir: str | Path = config.RESULTS_DIR,
     enforce_sanity_gate: bool = True,
+    source_kinds: Sequence[str] | None = None,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 1,
+    resume: bool = False,
+    checkpoint_every_epoch: bool = True,
 ) -> dict[str, Any]:
     """Run a controlled 3-seed ablation and write results/ablation_<name>.json."""
     if ablation_name not in ABLATION_SPECS:
@@ -134,6 +145,24 @@ def run_single_ablation(
         )
 
     spec = ABLATION_SPECS[ablation_name]
+    resolved_kinds = list(source_kinds) if source_kinds is not None else _infer_source_kinds_from_splits(splits)
+    involves_temporal = get_model_spec(spec.baseline_model).is_temporal or get_model_spec(spec.treatment_model).is_temporal
+    if involves_temporal and not any(str(k).strip().lower() == "video" for k in resolved_kinds):
+        skipped_payload = {
+            "ablation": spec.name,
+            "description": spec.description,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "status": "not_applicable",
+            "applicable": False,
+            "skipped": True,
+            "reason": "Source is image-only; temporal ablations are not applicable.",
+            "seeds": [int(s) for s in seeds],
+        }
+        r_dir = Path(results_dir)
+        r_dir.mkdir(parents=True, exist_ok=True)
+        (r_dir / f"ablation_{spec.name}.json").write_text(json.dumps(skipped_payload, indent=2), encoding="utf-8")
+        return skipped_payload
+
     seed_list = [int(s) for s in seeds]
     variant_runs: dict[str, list[dict[str, Any]]] = {
         spec.baseline_model: [],
@@ -160,6 +189,11 @@ def run_single_ablation(
                 results_dir=results_dir,
                 enforce_sanity_gate=enforce_sanity_gate,
                 artifact_tag=f"ablation_{spec.name}_{model_name}_seed{seed}",
+                source_kinds=resolved_kinds,
+                use_amp=use_amp,
+                grad_accum_steps=grad_accum_steps,
+                resume=resume,
+                checkpoint_every_epoch=checkpoint_every_epoch,
             )
             variant_runs[model_name].append(payload)
 
@@ -253,6 +287,11 @@ def run_all_ablations(
     weights_dir: str | Path = config.WEIGHTS_DIR,
     results_dir: str | Path = config.RESULTS_DIR,
     enforce_sanity_gate: bool = True,
+    source_kinds: Sequence[str] | None = None,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 1,
+    resume: bool = False,
+    checkpoint_every_epoch: bool = True,
 ) -> dict[str, Any]:
     """Execute all controlled ablations and save per-ablation and summary JSON files."""
     results: dict[str, Any] = {}
@@ -274,6 +313,11 @@ def run_all_ablations(
             weights_dir=weights_dir,
             results_dir=results_dir,
             enforce_sanity_gate=enforce_sanity_gate,
+            source_kinds=source_kinds,
+            use_amp=use_amp,
+            grad_accum_steps=grad_accum_steps,
+            resume=resume,
+            checkpoint_every_epoch=checkpoint_every_epoch,
         )
 
     summary = {
@@ -281,14 +325,24 @@ def run_all_ablations(
         "seeds": [int(s) for s in seeds],
         "std_ddof": 1,
         "ablations": {
-            name: {
-                "description": payload["description"],
-                "variants": {
-                    v_name: v_data["video_summary"]
-                    for v_name, v_data in payload["variants"].items()
-                },
-                "delta_video": payload["delta_treatment_minus_baseline"]["video"],
-            }
+            name: (
+                {
+                    "description": payload["description"],
+                    "status": "not_applicable",
+                    "applicable": False,
+                    "skipped": True,
+                    "reason": payload["reason"],
+                }
+                if payload.get("skipped")
+                else {
+                    "description": payload["description"],
+                    "variants": {
+                        v_name: v_data["video_summary"]
+                        for v_name, v_data in payload["variants"].items()
+                    },
+                    "delta_video": payload["delta_treatment_minus_baseline"]["video"],
+                }
+            )
             for name, payload in results.items()
         },
     }

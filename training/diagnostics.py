@@ -437,3 +437,13 @@ def diagnose_chance_baseline(
         "checks": checks,
         "by_name": {item["name"]: item for item in checks},
     }
+
+
+def format_diagnostics_report(diagnostics: Mapping[str, Any]) -> str:
+    """Format the 8 ordered chance-AUC diagnostic checks as a readable multi-line report."""
+    checks = list(diagnostics.get("checks", []))
+    lines = ["Ordered Chance-AUC Diagnostics (1-8):"]
+    for idx, item in enumerate(checks, start=1):
+        status = "PASS" if item.get("passed") else "FAIL"
+        lines.append(f"  {idx}. [{status}] {item.get('name')}: {item.get('finding')}")
+    return "\n".join(lines)

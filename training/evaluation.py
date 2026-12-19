@@ -35,11 +35,14 @@ def evaluate_baseline(
     device: torch.device | str = "cpu",
     criterion: nn.Module | None = None,
     compute_roc: bool = True,
+    use_amp: bool | None = None,
 ) -> dict[str, Any]:
     """Evaluate a frame-level or temporal model and compute frame- and video-level metrics."""
     model.eval()
     if criterion is None:
         criterion = nn.BCEWithLogitsLoss()
+    torch_device = torch.device(device)
+    amp_enabled = (torch_device.type == "cuda") if use_amp is None else (bool(use_amp) and torch_device.type == "cuda")
 
     total_loss = 0.0
     total_samples = 0
@@ -53,17 +56,19 @@ def evaluate_baseline(
     with torch.inference_mode():
         for batch_idx, batch in enumerate(dataloader):
             images, targets, metadata = batch
-            images = images.to(device)
-            targets = targets.to(device)
+            images = images.to(torch_device)
+            targets = targets.to(torch_device)
 
-            output = model(images)
-            logits = output[0] if isinstance(output, tuple) else output
-            if logits.dim() > 1 and logits.size(-1) == 1:
-                logits = logits.squeeze(-1)
-            if targets.dim() > 1 and targets.size(-1) == 1:
-                targets = targets.squeeze(-1)
+            with torch.amp.autocast(device_type=torch_device.type, enabled=amp_enabled):
+                output = model(images)
+                logits = output[0] if isinstance(output, tuple) else output
+                if logits.dim() > 1 and logits.size(-1) == 1:
+                    logits = logits.squeeze(-1)
+                if targets.dim() > 1 and targets.size(-1) == 1:
+                    targets = targets.squeeze(-1)
+                loss = criterion(logits.float(), targets.float())
 
-            loss = criterion(logits, targets)
+            logits = logits.float()
             batch_size = images.size(0)
             total_loss += float(loss.item()) * batch_size
             total_samples += batch_size

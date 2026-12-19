@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import logging
+import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -21,7 +22,7 @@ from datasets.sequence import get_sequence_dataloaders
 from datasets.splits import validate_min_videos_per_class, verify_no_identity_leakage
 from models import MODEL_REGISTRY, create_detector_model, default_sequence_length, get_model_spec
 from training.dataset_loader import get_dataloaders
-from training.diagnostics import diagnose_chance_baseline
+from training.diagnostics import diagnose_chance_baseline, format_diagnostics_report
 from training.evaluation import evaluate_baseline
 from training.losses import compute_pos_weight, get_weighted_bce_loss
 from training.metrics import (
@@ -147,6 +148,63 @@ def _git_commit_hash(repo_root: Path = config.BASE_DIR) -> str:
         return "unknown"
 
 
+def _save_epoch_resume_checkpoint(resume_path: Path, payload: dict[str, Any]) -> None:
+    resume_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = resume_path.with_suffix(".pth.tmp")
+    torch.save(payload, tmp_path)
+    os.replace(tmp_path, resume_path)
+
+
+def _run_and_persist_ordered_diagnostics(
+    *,
+    model_name: str,
+    model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    scheduler: Any,
+    criterion: nn.Module,
+    train_loader: Any,
+    val_loader: Any,
+    splits: dict[str, list[ManifestRecord]],
+    val_eval: dict[str, Any],
+    train_losses: Sequence[float],
+    torch_device: torch.device,
+    data_root: str | Path | None,
+    results_dir: str | Path,
+    artifact_stem: str,
+) -> dict[str, Any]:
+    diagnostics = diagnose_chance_auc(model_name, val_eval, train_losses, splits)
+    ordered_diagnostics = diagnose_chance_baseline(
+        model=model,
+        optimizer=optimizer,
+        scheduler=scheduler,
+        criterion=criterion,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        splits=splits,
+        val_eval=val_eval,
+        train_losses=train_losses,
+        device=torch_device,
+        data_root=data_root,
+    )
+    diagnostics["ordered_diagnostics"] = ordered_diagnostics
+    print(format_diagnostics_report(ordered_diagnostics))
+    diag_path = Path(results_dir) / f"{artifact_stem}_diagnostics.json"
+    diag_path.parent.mkdir(parents=True, exist_ok=True)
+    diag_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
+    return diagnostics
+
+
+def _infer_source_kinds_from_splits(splits: dict[str, list[ManifestRecord]]) -> list[str]:
+    all_records = [rec for recs in splits.values() for rec in recs]
+    if not all_records:
+        return ["video"]
+    kinds = {
+        "image" if str(rec.compression).strip().lower() == "image" else "video"
+        for rec in all_records
+    }
+    return sorted(kinds)
+
+
 def train_single_baseline(
     model_name: str,
     splits: dict[str, list[ManifestRecord]],
@@ -170,13 +228,36 @@ def train_single_baseline(
     early_stopping_min_delta: float = 1e-4,
     n_bootstrap: int = 1000,
     frame_preds_csv_path: str | Path | None = None,
+    source_kinds: Sequence[str] | None = None,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 1,
+    min_val_auc: float | None = None,
+    resume: bool = False,
+    checkpoint_every_epoch: bool = True,
 ) -> dict[str, Any]:
     """Train and evaluate one model under reproducible seed, config, and artifact logging."""
+    if grad_accum_steps < 1:
+        raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
     spec = get_model_spec(model_name)
+    resolved_kinds = list(source_kinds) if source_kinds is not None else _infer_source_kinds_from_splits(splits)
+    if spec.is_temporal and not any(str(k).strip().lower() == "video" for k in resolved_kinds):
+        return {
+            "model_name": model_name,
+            "status": "not_applicable",
+            "applicable": False,
+            "skipped": True,
+            "is_temporal": True,
+            "reason": "Source is image-only; temporal sequence models are not applicable.",
+        }
     artifact_stem = artifact_tag or model_name
     set_seed(seed, deterministic=True)
     torch_device = torch.device(
         device if (device == "cpu" or torch.cuda.is_available()) else "cpu"
+    )
+    amp_enabled = (
+        torch_device.type == "cuda"
+        if use_amp is None
+        else (bool(use_amp) and torch_device.type == "cuda")
     )
     resolved_seq_len = seq_len if seq_len is not None else default_sequence_length(torch_device)
 
@@ -217,132 +298,211 @@ def train_single_baseline(
     best_state: dict[str, Any] = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
     train_losses: list[float] = []
     epoch_history: list[dict[str, Any]] = []
+    scaler = torch.amp.GradScaler("cuda", enabled=amp_enabled)
+    resume_path = Path(weights_dir) / f"{artifact_stem}_resume.pth"
+    start_epoch = 1
+    resumed_from_epoch: int | None = None
+
+    if resume and resume_path.is_file():
+        resume_ckpt = torch.load(resume_path, map_location="cpu")
+        if resume_ckpt.get("model_name") == model_name and int(resume_ckpt.get("seed", -1)) == int(seed):
+            model.load_state_dict(resume_ckpt["model_state_dict"])
+            optimizer.load_state_dict(resume_ckpt["optimizer_state_dict"])
+            scheduler.load_state_dict(resume_ckpt["scheduler_state_dict"])
+            if "scaler_state_dict" in resume_ckpt and amp_enabled:
+                scaler.load_state_dict(resume_ckpt["scaler_state_dict"])
+            best_val_auc = float(resume_ckpt.get("best_val_auc", -1.0))
+            best_epoch = int(resume_ckpt.get("best_epoch", 1))
+            epochs_without_improvement = int(resume_ckpt.get("epochs_without_improvement", 0))
+            early_stopped_epoch = resume_ckpt.get("early_stopped_epoch")
+            best_state = resume_ckpt.get("best_state", best_state)
+            train_losses = list(resume_ckpt.get("train_losses", []))
+            epoch_history = list(resume_ckpt.get("epoch_history", []))
+            resumed_from_epoch = int(resume_ckpt.get("epoch", 0))
+            start_epoch = resumed_from_epoch + 1
+            logger.info("Resumed [%s] seed=%d from epoch %d.", model_name, seed, resumed_from_epoch)
 
     train_loader = loaders.get("train")
     val_loader = loaders.get("val")
     test_loader = loaders.get("test")
 
-    for epoch in range(1, epochs + 1):
-        model.train()
-        epoch_loss = 0.0
-        batches = 0
-        if train_loader is not None:
-            for inputs, targets, _meta in train_loader:
-                inputs = inputs.to(torch_device)
-                targets = targets.to(torch_device)
-                optimizer.zero_grad()
-                out = model(inputs)
-                logits = out[0] if isinstance(out, tuple) else out
-                logits = logits.reshape(-1)
-                targets_flat = targets.reshape(-1)
-                loss = criterion(logits, targets_flat)
-                loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
-                optimizer.step()
-                epoch_loss += float(loss.item())
-                batches += 1
+    if early_stopped_epoch is None:
+        for epoch in range(start_epoch, epochs + 1):
+            model.train()
+            epoch_loss = 0.0
+            batches = 0
+            if train_loader is not None:
+                optimizer.zero_grad(set_to_none=True)
+                for step_idx, (inputs, targets, _meta) in enumerate(train_loader, start=1):
+                    inputs = inputs.to(torch_device)
+                    targets = targets.to(torch_device)
+                    with torch.amp.autocast(device_type=torch_device.type, enabled=amp_enabled):
+                        out = model(inputs)
+                        logits = out[0] if isinstance(out, tuple) else out
+                        logits = logits.reshape(-1)
+                        targets_flat = targets.reshape(-1)
+                        raw_loss = criterion(logits.float(), targets_flat.float())
+                    scaled_loss = raw_loss / grad_accum_steps
+                    scaler.scale(scaled_loss).backward()
+                    epoch_loss += float(raw_loss.item())
+                    batches += 1
+                    if step_idx % grad_accum_steps == 0:
+                        scaler.unscale_(optimizer)
+                        nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
+                        scaler.step(optimizer)
+                        scaler.update()
+                        optimizer.zero_grad(set_to_none=True)
+                if batches > 0 and batches % grad_accum_steps != 0:
+                    scaler.unscale_(optimizer)
+                    nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                    optimizer.zero_grad(set_to_none=True)
 
-        current_lr = float(optimizer.param_groups[0]["lr"])
-        scheduler.step()
-        avg_train_loss = epoch_loss / max(batches, 1)
-        train_losses.append(round(avg_train_loss, 6))
+            current_lr = float(optimizer.param_groups[0]["lr"])
+            scheduler.step()
+            avg_train_loss = epoch_loss / max(batches, 1)
+            train_losses.append(round(avg_train_loss, 6))
 
-        val_eval_epoch = (
-            evaluate_baseline(model, val_loader, device=torch_device, criterion=criterion, compute_roc=False)
-            if val_loader is not None
-            else {"metrics": {}, "video_metrics": {}, "loss": 0.0}
-        )
-        val_epoch_loss = float(val_eval_epoch.get("loss", 0.0))
-        val_epoch_frame_auc = float(val_eval_epoch.get("metrics", {}).get("auc", 0.5))
-        val_score_auc = float(
-            val_eval_epoch.get("video_metrics", {}).get(
-                "auc",
-                val_epoch_frame_auc,
+            val_eval_epoch = (
+                evaluate_baseline(
+                    model,
+                    val_loader,
+                    device=torch_device,
+                    criterion=criterion,
+                    compute_roc=False,
+                    use_amp=amp_enabled,
+                )
+                if val_loader is not None
+                else {"metrics": {}, "video_metrics": {}, "loss": 0.0}
             )
-        )
-        improved = val_score_auc > best_val_auc + early_stopping_min_delta
-        if improved or best_val_auc < 0.0:
-            best_val_auc = val_score_auc
-            best_epoch = epoch
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-            epochs_without_improvement = 0
-        else:
-            epochs_without_improvement += 1
-
-        logger.info(
-            "Epoch %d/%d [%s] | train_loss=%.4f | val_loss=%.4f | val_frame_auc=%.4f | val_video_auc=%.4f | lr=%.2e",
-            epoch,
-            epochs,
-            model_name,
-            avg_train_loss,
-            val_epoch_loss,
-            val_epoch_frame_auc,
-            val_score_auc,
-            current_lr,
-        )
-        epoch_history.append(
-            {
-                "epoch": epoch,
-                "train_loss": round(avg_train_loss, 6),
-                "val_loss": round(val_epoch_loss, 6),
-                "val_frame_auc": round(val_epoch_frame_auc, 4),
-                "val_video_auc": round(val_score_auc, 4),
-                "lr": current_lr,
-                "is_best": bool(improved or epoch == 1 and best_epoch == 1),
-            }
-        )
-        if (
-            enforce_sanity_gate
-            and val_loader is not None
-            and epoch > SANITY_AFTER_EPOCH
-            and is_chance_auc_within_tolerance(val_score_auc)
-            and is_chance_auc_within_tolerance(val_epoch_frame_auc)
-        ):
-            diagnostics = diagnose_chance_auc(model_name, val_eval_epoch, train_losses, splits)
-            ordered_diagnostics = diagnose_chance_baseline(
-                model=model,
-                optimizer=optimizer,
-                scheduler=scheduler,
-                criterion=criterion,
-                train_loader=train_loader,
-                val_loader=val_loader,
-                splits=splits,
-                val_eval=val_eval_epoch,
-                train_losses=train_losses,
-                device=torch_device,
-                data_root=data_root,
+            val_epoch_loss = float(val_eval_epoch.get("loss", 0.0))
+            val_epoch_frame_auc = float(val_eval_epoch.get("metrics", {}).get("auc", 0.5))
+            val_score_auc = float(
+                val_eval_epoch.get("video_metrics", {}).get(
+                    "auc",
+                    val_epoch_frame_auc,
+                )
             )
-            diagnostics["ordered_diagnostics"] = ordered_diagnostics
-            diag_path = Path(results_dir) / f"{artifact_stem}_diagnostics.json"
-            diag_path.parent.mkdir(parents=True, exist_ok=True)
-            diag_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
-            raise SanityGateError(
-                f"Sanity gate failed after epoch {SANITY_AFTER_EPOCH} (at epoch {epoch}) for {model_name}: "
-                f"validation AUC within {SANITY_CHANCE_TOLERANCE:.2f} of 0.50 "
-                f"(frame_auc={val_epoch_frame_auc:.4f}, video_auc={val_score_auc:.4f}). "
-                f"Diagnostics: {json.dumps(diagnostics)}"
-            )
+            improved = val_score_auc > best_val_auc + early_stopping_min_delta
+            if improved or best_val_auc < 0.0:
+                best_val_auc = val_score_auc
+                best_epoch = epoch
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                epochs_without_improvement = 0
+            else:
+                epochs_without_improvement += 1
 
-        if early_stopping_patience is not None and epochs_without_improvement >= early_stopping_patience:
-            early_stopped_epoch = epoch
             logger.info(
-                "Early stopping [%s] at epoch %d (best val AUC %.4f at epoch %d).",
-                model_name,
+                "Epoch %d/%d [%s] | train_loss=%.4f | val_loss=%.4f | val_frame_auc=%.4f | val_video_auc=%.4f | lr=%.2e",
                 epoch,
-                best_val_auc,
-                best_epoch,
+                epochs,
+                model_name,
+                avg_train_loss,
+                val_epoch_loss,
+                val_epoch_frame_auc,
+                val_score_auc,
+                current_lr,
             )
-            break
+            epoch_history.append(
+                {
+                    "epoch": epoch,
+                    "train_loss": round(avg_train_loss, 6),
+                    "val_loss": round(val_epoch_loss, 6),
+                    "val_frame_auc": round(val_epoch_frame_auc, 4),
+                    "val_video_auc": round(val_score_auc, 4),
+                    "lr": current_lr,
+                    "is_best": bool(improved or epoch == 1 and best_epoch == 1),
+                }
+            )
+            if early_stopping_patience is not None and epochs_without_improvement >= early_stopping_patience:
+                early_stopped_epoch = epoch
+
+            if checkpoint_every_epoch:
+                _save_epoch_resume_checkpoint(
+                    resume_path,
+                    {
+                        "epoch": epoch,
+                        "model_name": model_name,
+                        "seed": seed,
+                        "epochs": epochs,
+                        "model_state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+                        "optimizer_state_dict": optimizer.state_dict(),
+                        "scheduler_state_dict": scheduler.state_dict(),
+                        "scaler_state_dict": scaler.state_dict(),
+                        "best_val_auc": best_val_auc,
+                        "best_epoch": best_epoch,
+                        "epochs_without_improvement": epochs_without_improvement,
+                        "early_stopped_epoch": early_stopped_epoch,
+                        "best_state": best_state,
+                        "train_losses": train_losses,
+                        "epoch_history": epoch_history,
+                    },
+                )
+
+            if (
+                enforce_sanity_gate
+                and val_loader is not None
+                and epoch > SANITY_AFTER_EPOCH
+                and is_chance_auc_within_tolerance(val_score_auc)
+                and is_chance_auc_within_tolerance(val_epoch_frame_auc)
+            ):
+                diagnostics = _run_and_persist_ordered_diagnostics(
+                    model_name=model_name,
+                    model=model,
+                    optimizer=optimizer,
+                    scheduler=scheduler,
+                    criterion=criterion,
+                    train_loader=train_loader,
+                    val_loader=val_loader,
+                    splits=splits,
+                    val_eval=val_eval_epoch,
+                    train_losses=train_losses,
+                    torch_device=torch_device,
+                    data_root=data_root,
+                    results_dir=results_dir,
+                    artifact_stem=artifact_stem,
+                )
+                raise SanityGateError(
+                    f"Sanity gate failed after epoch {SANITY_AFTER_EPOCH} (at epoch {epoch}) for {model_name}: "
+                    f"validation AUC within {SANITY_CHANCE_TOLERANCE:.2f} of 0.50 "
+                    f"(frame_auc={val_epoch_frame_auc:.4f}, video_auc={val_score_auc:.4f}). "
+                    f"Diagnostics: {json.dumps(diagnostics)}"
+                )
+
+            if early_stopped_epoch is not None:
+                logger.info(
+                    "Early stopping [%s] at epoch %d (best val AUC %.4f at epoch %d).",
+                    model_name,
+                    epoch,
+                    best_val_auc,
+                    best_epoch,
+                )
+                break
 
     model.load_state_dict(best_state)
 
     val_eval = (
-        evaluate_baseline(model, val_loader, device=torch_device, criterion=criterion, compute_roc=True)
+        evaluate_baseline(
+            model,
+            val_loader,
+            device=torch_device,
+            criterion=criterion,
+            compute_roc=True,
+            use_amp=amp_enabled,
+        )
         if val_loader is not None
         else {"metrics": {}, "video_metrics": {}, "video_predictions": [], "frame_predictions": [], "loss": 0.0, "probabilities": [], "labels": []}
     )
     test_eval = (
-        evaluate_baseline(model, test_loader, device=torch_device, criterion=criterion, compute_roc=True)
+        evaluate_baseline(
+            model,
+            test_loader,
+            device=torch_device,
+            criterion=criterion,
+            compute_roc=True,
+            use_amp=amp_enabled,
+        )
         if test_loader is not None
         else {"metrics": {}, "video_metrics": {}, "video_predictions": [], "frame_predictions": [], "loss": 0.0, "probabilities": [], "labels": []}
     )
@@ -387,9 +547,11 @@ def train_single_baseline(
         and not (epochs > SANITY_AFTER_EPOCH and within_chance_band)
     )
     diagnostics: dict[str, Any] | None = None
-    if not sanity_passed:
-        diagnostics = diagnose_chance_auc(model_name, val_eval, train_losses, splits)
-        diagnostics["ordered_diagnostics"] = diagnose_chance_baseline(
+    best_ckpt_val_auc = max(val_frame_auc, val_video_auc)
+    min_val_auc_passed = True if min_val_auc is None else (best_ckpt_val_auc >= float(min_val_auc))
+    if not sanity_passed or (not min_val_auc_passed and is_chance_auc_within_tolerance(best_ckpt_val_auc)):
+        diagnostics = _run_and_persist_ordered_diagnostics(
+            model_name=model_name,
             model=model,
             optimizer=optimizer,
             scheduler=scheduler,
@@ -399,12 +561,11 @@ def train_single_baseline(
             splits=splits,
             val_eval=val_eval,
             train_losses=train_losses,
-            device=torch_device,
+            torch_device=torch_device,
             data_root=data_root,
+            results_dir=results_dir,
+            artifact_stem=artifact_stem,
         )
-        diag_path = Path(results_dir) / f"{artifact_stem}_diagnostics.json"
-        diag_path.parent.mkdir(parents=True, exist_ok=True)
-        diag_path.write_text(json.dumps(diagnostics, indent=2), encoding="utf-8")
 
     git_commit_hash = _git_commit_hash()
     run_config = {
@@ -415,6 +576,9 @@ def train_single_baseline(
         "image_size": image_size,
         "epochs": epochs,
         "batch_size": batch_size,
+        "grad_accum_steps": grad_accum_steps,
+        "effective_batch_size": batch_size * grad_accum_steps,
+        "use_amp": amp_enabled,
         "lr": lr,
         "weight_decay": weight_decay,
         "optimizer": "AdamW",
@@ -424,6 +588,7 @@ def train_single_baseline(
         "pretrained": pretrained,
         "device": str(torch_device),
         "early_stopping_patience": early_stopping_patience,
+        "min_val_auc": min_val_auc,
         "n_bootstrap": n_bootstrap,
         "git_commit_hash": git_commit_hash,
     }
@@ -455,6 +620,10 @@ def train_single_baseline(
         val_eval.get("video_predictions", []),
         pred_dir / f"{artifact_stem}_val_predictions.csv",
     )
+    val_frame_pred_csv = save_frame_predictions_csv(
+        val_eval.get("frame_predictions", []),
+        pred_dir / f"{artifact_stem}_val_frame_predictions.csv",
+    )
     test_pred_csv = save_raw_predictions_csv(
         test_eval.get("video_predictions", []),
         pred_dir / f"{artifact_stem}_test_predictions.csv",
@@ -465,6 +634,7 @@ def train_single_baseline(
     )
     preds_map: dict[str, str] = {
         "val": str(val_pred_csv),
+        "val_frames": str(val_frame_pred_csv),
         "test": str(test_pred_csv),
         "test_frames": str(test_frame_pred_csv),
     }
@@ -488,6 +658,8 @@ def train_single_baseline(
         "config_path": str(config_json_path),
         "checkpoint": str(ckpt_path),
         "checkpoint_sha256": ckpt_hash,
+        "resume_checkpoint": str(resume_path) if checkpoint_every_epoch else None,
+        "resumed_from_epoch": resumed_from_epoch,
         "best_epoch": best_epoch,
         "early_stopped_epoch": early_stopped_epoch,
         "epoch_history": epoch_history,
@@ -502,9 +674,11 @@ def train_single_baseline(
         "video_metrics": test_video_metrics,
         "predictions_csv": preds_map,
         "sanity_gate": {
-            "passed": sanity_passed,
+            "passed": sanity_passed and min_val_auc_passed,
             "val_frame_auc": val_frame_auc,
             "val_video_auc": val_video_auc,
+            "min_val_auc": min_val_auc,
+            "min_val_auc_passed": min_val_auc_passed,
             "diagnostics": diagnostics,
         },
     }
@@ -539,6 +713,12 @@ def train_single_baseline(
             f"Diagnostics: {json.dumps(diagnostics)}"
         )
 
+    if not min_val_auc_passed:
+        raise SanityGateError(
+            f"Validation AUC stop gate triggered for {model_name}: "
+            f"best_val_auc={best_ckpt_val_auc:.4f} < required {float(min_val_auc):.2f}."
+        )
+
     return result_payload
 
 
@@ -560,12 +740,20 @@ def run_all_baselines(
     weights_dir: str | Path = config.WEIGHTS_DIR,
     results_dir: str | Path = config.RESULTS_DIR,
     enforce_sanity_gate: bool = True,
+    source_kinds: Sequence[str] | None = None,
+    use_amp: bool | None = None,
+    grad_accum_steps: int = 1,
+    min_val_auc: float | None = None,
+    resume: bool = False,
+    checkpoint_every_epoch: bool = True,
 ) -> dict[str, Any]:
     """Train all requested baseline and hybrid models under identical splits, seed, and config."""
     verify_no_identity_leakage(splits)
+    resolved_kinds = list(source_kinds) if source_kinds is not None else _infer_source_kinds_from_splits(splits)
     summary_models: dict[str, Any] = {}
+    skipped_models: dict[str, Any] = {}
     for model_name in models:
-        summary_models[model_name] = train_single_baseline(
+        payload = train_single_baseline(
             model_name,
             splits,
             epochs=epochs,
@@ -582,7 +770,18 @@ def run_all_baselines(
             weights_dir=weights_dir,
             results_dir=results_dir,
             enforce_sanity_gate=enforce_sanity_gate,
+            source_kinds=resolved_kinds,
+            use_amp=use_amp,
+            grad_accum_steps=grad_accum_steps,
+            min_val_auc=min_val_auc,
+            resume=resume,
+            checkpoint_every_epoch=checkpoint_every_epoch,
         )
+        if payload.get("skipped"):
+            skipped_models[model_name] = payload
+            logger.info("Skipped temporal model %s: %s", model_name, payload.get("reason"))
+        else:
+            summary_models[model_name] = payload
 
     comparison = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -592,6 +791,7 @@ def run_all_baselines(
         "lr": lr,
         "weight_decay": weight_decay,
         "image_size": image_size,
+        "source_kinds": resolved_kinds,
         "models": {
             name: {
                 "checkpoint_sha256": payload["checkpoint_sha256"],
@@ -603,6 +803,7 @@ def run_all_baselines(
             }
             for name, payload in summary_models.items()
         },
+        "skipped_models": skipped_models,
     }
     comp_path = Path(results_dir) / "baselines_comparison.json"
     comp_path.parent.mkdir(parents=True, exist_ok=True)
@@ -631,6 +832,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--pretrained", action="store_true")
     parser.add_argument("--min-videos-per-class", type=int, default=100)
     parser.add_argument("--allow-chance-auc", action="store_true")
+    parser.add_argument("--grad-accum-steps", type=int, default=1)
+    parser.add_argument("--no-amp", action="store_true")
+    parser.add_argument("--min-val-auc", type=float, default=None)
+    parser.add_argument("--resume", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -659,6 +864,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             weights_dir=args.weights_dir,
             results_dir=args.results_dir,
             enforce_sanity_gate=not args.allow_chance_auc,
+            use_amp=False if args.no_amp else None,
+            grad_accum_steps=args.grad_accum_steps,
+            min_val_auc=args.min_val_auc,
+            resume=args.resume,
         )
     except SanityGateError as exc:
         logger.error("%s", exc)

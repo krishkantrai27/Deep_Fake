@@ -19,11 +19,12 @@ from app.services.xception_detector import (
 
 logger = logging.getLogger(__name__)
 
-# Preferred checkpoint search order
 PREFERRED_CHECKPOINTS = [
     "hybrid.pth",
+    "real_baseline_xception_fft.pth",
     "xception_fft.pth",
     "fft_fusion_xception.pth",
+    "real_baseline_xception.pth",
     "xception.pth",
     "baseline_xception.pth",
 ]

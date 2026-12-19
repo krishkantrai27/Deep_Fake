@@ -319,8 +319,10 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
     active_model_id = None
     fallback_candidates = (
         "hybrid.pth",
+        "real_baseline_xception_fft.pth",
         "xception_fft.pth",
         "fft_fusion_xception.pth",
+        "real_baseline_xception.pth",
         "xception.pth",
         "baseline_xception.pth",
     )
@@ -787,7 +789,7 @@ def analyze_media(file_path: str | Path, filename: str, case_id: str = "case-unk
                     f"Checkpoint file {'exists' if XCEPTION_CHECKPOINT.is_file() else 'is not installed'}."
                 )
                 if synthetic_demo
-                else "No compatible trained checkpoint is installed at weights/xception_deepfake.pth."
+                else f"No compatible trained checkpoint is installed at {XCEPTION_CHECKPOINT}."
                 if media_type == "image" and not is_animated_image
                 else (
                     f"Loaded {video_frame_analysis['architecture']} for sampled-frame estimates only."

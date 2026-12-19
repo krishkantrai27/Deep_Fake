@@ -12,13 +12,14 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import FileResponse, StreamingResponse
 from PIL import UnidentifiedImageError
 
-from app.config import MAX_UPLOAD_BYTES, UPLOAD_DIR, ensure_storage_dirs
+from app.config import MAX_UPLOAD_BYTES, UPLOAD_DIR, XCEPTION_CHECKPOINT, ensure_storage_dirs
 from app.schemas import AnalystReview, CaseCreate, UserLogin, UserRegister
 from app.services.forensics import analyze_media, detect_media_type, inspect_file_signature, sha256_file
-from app.services.xception_detector import XceptionModelError
+from app.services.xception_detector import XceptionModelError, get_xception_detector
 from database.connection import save_analysis, save_case, save_report
 from forensics.chain_of_custody import append_audit_event, verify_audit_chain
 from forensics.image_comparison import compare_image_reports
+from inference.model_loader import get_active_checkpoint_path
 
 router = APIRouter(prefix="/api")
 
@@ -38,7 +39,45 @@ def _public_report(report: dict) -> dict:
 
 @router.get("/health")
 async def health() -> dict:
-    return {"status": "ok", "service": "DeepTrace AI", "timestamp": datetime.now(timezone.utc).isoformat()}
+    active_path = get_active_checkpoint_path()
+    checkpoint_info: dict = {
+        "configured_path": str(XCEPTION_CHECKPOINT),
+        "active_path": str(active_path) if active_path is not None else None,
+        "status": "not_configured",
+        "model_name": None,
+        "architecture": None,
+        "validation_auc": None,
+        "checkpoint_sha256": None,
+    }
+    if active_path is not None:
+        try:
+            detector = get_xception_detector(active_path)
+            if detector is not None:
+                meta = detector._model_metadata("single_frame") if hasattr(detector, "_model_metadata") else {}
+                checkpoint_info.update(
+                    {
+                        "status": "loaded",
+                        "model_name": getattr(detector, "model_name", None) or meta.get("model_name") or meta.get("architecture"),
+                        "architecture": meta.get("architecture"),
+                        "validation_auc": meta.get("validation_auc"),
+                        "checkpoint_sha256": getattr(detector, "checkpoint_sha256", None) or meta.get("checkpoint_sha256"),
+                    }
+                )
+        except XceptionModelError as exc:
+            checkpoint_info["status"] = "error"
+            checkpoint_info["error"] = str(exc)
+
+    return {
+        "status": "ok",
+        "service": "DeepTrace AI",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "checkpoint": checkpoint_info,
+        "modalities": {
+            "image": "configured" if checkpoint_info["status"] == "loaded" else "verdict_withheld_no_checkpoint",
+            "video": "configured" if checkpoint_info["status"] == "loaded" else "verdict_withheld_no_checkpoint",
+            "audio_deepfake": "not_configured",
+        },
+    }
 
 
 @router.post("/auth/register")

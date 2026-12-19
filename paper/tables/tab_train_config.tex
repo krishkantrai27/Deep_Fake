@@ -1,22 +1,20 @@
 \begin{table}[t]
-\caption{Implemented Phase 1--2 Training and Evaluation Protocol}
+\caption{Implemented Training and Evaluation Protocol}
 \label{tab:train_config}
 \centering
 \begin{tabular}{ll}
 \toprule
-\textbf{Item} & \textbf{Setting (Repository Implementation)} \\
+\textbf{Item} & \textbf{Configured Setting} \\
 \midrule
-Raw Input Manifest & \texttt{data/raw/manifest.csv} (\texttt{path,label,group\_id,source,license}) \\
-Optimiser & AdamW ($\text{lr}=10^{-4}$, weight decay $10^{-5}$) \\
+Subset Caps & 500 videos/class or 5,000 images/class per source \\
+Optimiser & AdamW ($\text{lr}=10^{-4}$, weight decay $10^{-5}$, class-weighted BCE) \\
 LR Schedule & CosineAnnealingLR ($\eta_{\min}=10^{-6}$) \\
-Training Schedule & 25 epochs (early stopping on val AUC only) \\
-Batch Size & 16 frames (frame models); 16 sequences (temporal hybrid) \\
-Input Size & $299 \times 299$ MTCNN-aligned, 3 ch RGB / 4 ch RGB + 2D-FFT \\
-Sequence Length & $T=16$ cached frames/video (CPU inference $T=4$ max) \\
-Bi-LSTM \& Head & 2 layers, 256 units/dir, Dropout(0.4), Linear($512 \rightarrow 1$) \\
-Reproducibility & Union-Find disjoint splits, seed $S=42$, SHA-256 checkpoint \\
-Chance-AUC Diagnostics & 8-step ordered audit if val AUC $\approx 0.50$ after epoch 3 \\
-Execution \& Serving & CUDA TARGET / CPU TEST; FastAPI 0.115 + SQLite + React 18 / Vite 5 \\
+Schedule \& Memory & 25 epochs, batch 16, grad accum 2, AMP \\
+Seeds & 42 (baseline), $\{42, 101, 202\}$ (3-seed experiments \& ablations) \\
+Input \& Alignment & $299 \times 299$ MTCNN-aligned, 3-ch RGB / 4-ch RGB + 2D-FFT \\
+Temporal Setting & $T=16$ frames/video (skipped automatically for image-only sources) \\
+Acceptance Gate & 8-step chance-AUC diagnostics; stop if val AUC $< 0.80$ \\
+Cross-Source Rule & Bootstrap 95\% AUC CI; drop sets with $< 200$ samples/class \\
 \bottomrule
 \end{tabular}
 \end{table}

@@ -1,16 +1,14 @@
 \begin{table}[t]
-\caption{Identity-Disjoint Dataset Splits and Quarantine Accounting}
+\caption{Dataset Split and Sample Accounting (Logged Runs Only)}
 \label{tab:datasets}
 \centering
 \begin{tabular}{lrrrl}
 \toprule
-\textbf{Split / Subset} & \textbf{Real} & \textbf{Fake} & \textbf{Total} & \textbf{Role / Policy} \\
+\textbf{Split / Source} & \textbf{Real} & \textbf{Fake} & \textbf{Total} & \textbf{Policy / Notes} \\
 \midrule
-Real Train Split (80\%) & Pending & Pending & Pending & Union-Find disjoint over \texttt{group\_id} \\
-Real Val Split (10\%) & $\ge 100$ & $\ge 100$ & $\ge 200$ & Minimum class gate (Phase~1) \\
-Real Test Split (10\%) & $\ge 100$ & $\ge 100$ & $\ge 200$ & Held-out once per run \\
-\midrule
-Quarantined Legacy Fixture & -- & -- & Excluded & Moved to \texttt{tests/fixtures/splits/} \\
+Train Split (80\%) & Pending & Pending & Pending & Union-Find disjoint when group IDs exist \\
+Validation Split (10\%) & Pending & Pending & Pending & Early stopping and sanity gate \\
+Test Split (10\%) & Pending & Pending & Pending & Held-out once per run \\
 \bottomrule
 \end{tabular}
 \end{table}

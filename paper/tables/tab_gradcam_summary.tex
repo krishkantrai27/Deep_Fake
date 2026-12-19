@@ -1,18 +1,16 @@
 \begin{table}[t]
-\caption{Grad-CAM Explainability Contract Verification (\texttt{demo/gradcam/summary.json})}
+\caption{Grad-CAM Explainability Summary and Failure-Case Audit (Logged Runs Only)}
 \label{tab:gradcam}
 \centering
-\begin{tabular}{lr}
+\begin{tabular}{ll}
 \toprule
-\textbf{Property} & \textbf{Verified Value} \\
+\textbf{Property} & \textbf{Logged Value} \\
 \midrule
-Method & Grad-CAM \\
-Target Layer & \texttt{backbone.conv4.pointwise} \\
-Demo Verification Samples & 10 (5 real / 5 fake) \\
-Heatmap Resolution & $299 \times 299$ \\
-Normalized Range & $[0.0000, 1.0000]$ \\
-Real Fixture $P(\text{Fake})$ & [0.4942, 0.4956] \\
-Fake Fixture $P(\text{Fake})$ & [0.4942, 0.4956] \\
+Model \& Target Layer & Pending real trained checkpoint run \\
+Evaluated Test Samples & Pending real test split execution \\
+Heatmap Resolution \& Range & $299 \times 299$, $[0.0000, 1.0000]$ contract \\
+Real / Fake $P(\text{Fake})$ & Pending real test evaluation \\
+Reported Failure Case & Pending real test evaluation \\
 \bottomrule
 \end{tabular}
 \end{table}
