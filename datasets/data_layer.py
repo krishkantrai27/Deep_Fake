@@ -961,6 +961,8 @@ def cache_source_items(
         "real": {"total": 0, "kept": 0, "dropped": 0, "drop_rate": 0.0},
         "fake": {"total": 0, "kept": 0, "dropped": 0, "drop_rate": 0.0},
     }
+    no_face_video_ids: list[str] = []
+    dropped_video_ids: list[str] = []
     cache_hits = 0
 
     for item in items:
@@ -984,6 +986,8 @@ def cache_source_items(
                 cache_hits += 1
             if res["dropped"] or not res["crop_path"]:
                 class_stats[cls_key]["dropped"] += 1
+                no_face_video_ids.append(item.item_id)
+                dropped_video_ids.append(item.item_id)
                 continue
             class_stats[cls_key]["kept"] += 1
             records.append(
@@ -1023,8 +1027,11 @@ def cache_source_items(
             )
             if res["video_skipped_resumed"]:
                 cache_hits += 1
+            if int(res["faces_aligned"]) == 0:
+                no_face_video_ids.append(item.item_id)
             if res["dropped"] or not res["crop_paths"]:
                 class_stats[cls_key]["dropped"] += 1
+                dropped_video_ids.append(item.item_id)
                 continue
             class_stats[cls_key]["kept"] += 1
             for frame_idx, crop_p, spec_p in zip(
@@ -1061,6 +1068,13 @@ def cache_source_items(
                 f"{st['dropped']}/{st['total']} ({st['drop_rate']:.1%})"
             )
 
+    if no_face_video_ids:
+        logger.warning(
+            "MTCNN found no face in %d items for %s: %s",
+            len(no_face_video_ids),
+            source.name,
+            ", ".join(no_face_video_ids),
+        )
     has_group_ids = any(item.has_group_id for item in items)
     return records, {
         "source": source.name,
@@ -1074,6 +1088,12 @@ def cache_source_items(
         "limitations_note": None if has_group_ids else NO_GROUP_IDS_LIMITATION,
         "temporal_models_applicable": source.kind == "video",
         "cache_hits": cache_hits,
+        "no_face_video_count": len(no_face_video_ids),
+        "no_face_video_ids": no_face_video_ids,
+        "dropped_video_count": len(dropped_video_ids),
+        "dropped_video_ids": dropped_video_ids,
+        "surviving_real_videos": class_stats["real"]["kept"],
+        "surviving_fake_videos": class_stats["fake"]["kept"],
         "cached_frames": len(records),
         "per_class": class_stats,
     }

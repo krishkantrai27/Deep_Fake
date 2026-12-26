@@ -234,6 +234,7 @@ def train_single_baseline(
     min_val_auc: float | None = None,
     resume: bool = False,
     checkpoint_every_epoch: bool = True,
+    fold_index: int | None = None,
 ) -> dict[str, Any]:
     """Train and evaluate one model under reproducible seed, config, and artifact logging."""
     if grad_accum_steps < 1:
@@ -511,10 +512,13 @@ def train_single_baseline(
     test_video_metrics = dict(test_eval.get("video_metrics", {}))
     test_frame_probs = [float(p) for p in test_eval.get("probabilities", [])]
     test_frame_labels = [int(y) for y in test_eval.get("labels", [])]
+    test_frame_vids = [str(v) for v in test_eval.get("video_ids", [])]
     if test_frame_probs and len(set(test_frame_labels)) >= 2:
         f_auc, f_lo, f_hi = bootstrap_auc_ci(
             test_frame_probs,
             test_frame_labels,
+            video_ids=test_frame_vids if len(test_frame_vids) == len(test_frame_probs) else None,
+            aggregate="frame",
             n_bootstrap=n_bootstrap,
             confidence=0.95,
             seed=seed,
@@ -525,10 +529,13 @@ def train_single_baseline(
     test_vid_rows = test_eval.get("video_predictions", [])
     test_vid_probs = [float(r["score"]) for r in test_vid_rows]
     test_vid_labels = [int(r["label"]) for r in test_vid_rows]
+    test_vid_ids = [str(r["video_id"]) for r in test_vid_rows]
     if test_vid_probs and len(set(test_vid_labels)) >= 2:
         v_auc, v_lo, v_hi = bootstrap_auc_ci(
             test_vid_probs,
             test_vid_labels,
+            video_ids=test_vid_ids,
+            aggregate="video",
             n_bootstrap=n_bootstrap,
             confidence=0.95,
             seed=seed,
@@ -616,21 +623,28 @@ def train_single_baseline(
 
     r_dir = Path(results_dir)
     pred_dir = r_dir / "predictions"
+    val_frame_rows = val_eval.get("frame_predictions", [])
+    test_frame_rows = test_eval.get("frame_predictions", [])
+    if fold_index is not None:
+        val_frame_rows = [{**row, "fold": int(fold_index)} for row in val_frame_rows]
+        test_frame_rows = [{**row, "fold": int(fold_index)} for row in test_frame_rows]
     val_pred_csv = save_raw_predictions_csv(
         val_eval.get("video_predictions", []),
         pred_dir / f"{artifact_stem}_val_predictions.csv",
     )
     val_frame_pred_csv = save_frame_predictions_csv(
-        val_eval.get("frame_predictions", []),
+        val_frame_rows,
         pred_dir / f"{artifact_stem}_val_frame_predictions.csv",
+        include_fold=(fold_index is not None),
     )
     test_pred_csv = save_raw_predictions_csv(
         test_eval.get("video_predictions", []),
         pred_dir / f"{artifact_stem}_test_predictions.csv",
     )
     test_frame_pred_csv = save_frame_predictions_csv(
-        test_eval.get("frame_predictions", []),
+        test_frame_rows,
         pred_dir / f"{artifact_stem}_test_frame_predictions.csv",
+        include_fold=(fold_index is not None),
     )
     preds_map: dict[str, str] = {
         "val": str(val_pred_csv),
@@ -651,6 +665,7 @@ def train_single_baseline(
 
     result_payload = {
         "model_name": model_name,
+        "fold": fold_index,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "seed": seed,
         "git_commit_hash": git_commit_hash,
@@ -746,6 +761,7 @@ def run_all_baselines(
     min_val_auc: float | None = None,
     resume: bool = False,
     checkpoint_every_epoch: bool = True,
+    fold_index: int | None = None,
 ) -> dict[str, Any]:
     """Train all requested baseline and hybrid models under identical splits, seed, and config."""
     verify_no_identity_leakage(splits)

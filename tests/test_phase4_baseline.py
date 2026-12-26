@@ -127,6 +127,9 @@ class EndToEndBaselineTests(unittest.TestCase):
     def test_end_to_end_train_baseline_and_inference_compatibility(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
+            from tests.fixtures.dummy import create_dummy_dataset
+
+            dummy_root, dummy_manifest = create_dummy_dataset(root / "fixture_data", num_identities=12, seed=42)
             checkpoint_path = root / "weights" / "baseline_xception.pth"
             sidecar_path = root / "weights" / "baseline_xception.json"
             results_path = root / "results" / "baseline.json"
@@ -134,7 +137,8 @@ class EndToEndBaselineTests(unittest.TestCase):
             splits_dir = root / "splits"
 
             args = parse_args([
-                "--data-root", str(root),
+                "--data-root", str(dummy_root),
+                "--manifest", str(dummy_manifest),
                 "--splits-dir", str(splits_dir),
                 "--output", str(checkpoint_path),
                 "--sidecar", str(sidecar_path),

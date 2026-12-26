@@ -18,7 +18,7 @@ import torch
 import torch.nn as nn
 
 import config
-from datasets.dummy import create_dummy_dataset
+from tests.fixtures.dummy import create_dummy_dataset
 from datasets.ingest import load_manifest
 from datasets.splits import split_by_identity
 from models.xception_model import create_model

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import config
-from datasets.dummy import create_dummy_dataset
+from tests.fixtures.dummy import create_dummy_dataset
 from datasets.ingest import ManifestRecord, load_group_manifest, load_manifest, write_group_manifest
 from datasets.pipelines import FFPP_MANIPULATIONS, build_celeb_df_v2_manifest, build_ffpp_c23_manifest
 from datasets.splits import (

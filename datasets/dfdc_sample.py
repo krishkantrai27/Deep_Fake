@@ -17,6 +17,7 @@ from datasets.splits import (
     format_5fold_counts_summary,
     stratified_group_kfold_split,
     summarize_5fold_splits,
+    validate_min_test_real_videos,
     write_5fold_splits,
 )
 from video.preprocess import preprocess_manifest_cache
@@ -208,6 +209,15 @@ def run_dfdc_phase1_pipeline(
         output_manifest_path=cached_manifest_path,
     )
 
+    surviving_real = int(preprocess_summary.get("surviving_real_videos", 0))
+    surviving_fake = int(preprocess_summary.get("surviving_fake_videos", 0))
+    no_face_count = int(preprocess_summary.get("no_face_video_count", 0))
+    no_face_ids = list(preprocess_summary.get("no_face_video_ids", []))
+    print(
+        f"MTCNN no-face videos: {no_face_count} {no_face_ids} | "
+        f"surviving videos: real={surviving_real}, fake={surviving_fake}"
+    )
+
     folds = stratified_group_kfold_split(
         frame_records,
         n_splits=n_folds,
@@ -215,6 +225,7 @@ def run_dfdc_phase1_pipeline(
         min_test_real_videos=min_test_real_videos,
         check_frame_hashes=True,
     )
+    validate_min_test_real_videos(folds, min_test_real_videos=min_test_real_videos)
     written_cv = write_5fold_splits(
         folds,
         output_dir=splits_dir,
@@ -224,6 +235,12 @@ def run_dfdc_phase1_pipeline(
         extra_metadata={
             "source": "dfdc_train_sample",
             "manifest_summary": manifest_summary,
+            "preprocess_summary": preprocess_summary,
+            "no_face_video_count": no_face_count,
+            "no_face_video_ids": no_face_ids,
+            "surviving_real_videos": surviving_real,
+            "surviving_fake_videos": surviving_fake,
+            "min_test_real_videos_revalidated": True,
             "cache_dir": str(resolved_cache_dir),
             "test_videos_excluded": True,
         },

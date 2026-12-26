@@ -429,6 +429,8 @@ def preprocess_manifest_cache(
         "real": {"total": 0, "kept": 0, "dropped": 0, "drop_rate": 0.0},
         "fake": {"total": 0, "kept": 0, "dropped": 0, "drop_rate": 0.0},
     }
+    no_face_video_ids: list[str] = []
+    dropped_video_ids: list[str] = []
     resumed_videos = 0
     total_frames_skipped = 0
 
@@ -468,8 +470,12 @@ def preprocess_manifest_cache(
         if res["video_skipped_resumed"]:
             resumed_videos += 1
 
+        if int(res["faces_aligned"]) == 0:
+            no_face_video_ids.append(vid_id)
+
         if res["dropped"] or int(res["faces_aligned"]) < min_valid_frames:
             class_stats[cls_key]["dropped"] += 1
+            dropped_video_ids.append(vid_id)
             continue
 
         class_stats[cls_key]["kept"] += 1
@@ -489,16 +495,34 @@ def preprocess_manifest_cache(
                 )
             )
 
+    if no_face_video_ids:
+        logger.warning(
+            "MTCNN found no face in %d videos: %s",
+            len(no_face_video_ids),
+            ", ".join(no_face_video_ids),
+        )
+    else:
+        logger.info("MTCNN found faces in all %d videos (0 no-face videos).", len(manifest_records))
+
+    if dropped_video_ids:
+        logger.warning(
+            "Dropped %d videos failing min_valid_frames=%d: %s",
+            len(dropped_video_ids),
+            min_valid_frames,
+            ", ".join(dropped_video_ids),
+        )
+
     exceeded: list[str] = []
     for cls_key in ("real", "fake"):
         st = class_stats[cls_key]
         if st["total"] > 0:
             st["drop_rate"] = st["dropped"] / st["total"]
         logger.info(
-            "Preprocess drop count [%s]: dropped=%d / total=%d (drop_rate=%.2f%%)",
+            "Preprocess drop count [%s]: dropped=%d / total=%d surviving=%d (drop_rate=%.2f%%)",
             cls_key,
             st["dropped"],
             st["total"],
+            st["kept"],
             st["drop_rate"] * 100.0,
         )
         if st["total"] > 0 and st["drop_rate"] > max_class_drop_rate:
@@ -522,6 +546,12 @@ def preprocess_manifest_cache(
         "max_class_drop_rate": max_class_drop_rate,
         "resumed_videos_skipped": resumed_videos,
         "total_frames_skipped_no_face": total_frames_skipped,
+        "no_face_video_count": len(no_face_video_ids),
+        "no_face_video_ids": no_face_video_ids,
+        "dropped_video_count": len(dropped_video_ids),
+        "dropped_video_ids": dropped_video_ids,
+        "surviving_real_videos": class_stats["real"]["kept"],
+        "surviving_fake_videos": class_stats["fake"]["kept"],
         "total_cached_frames": len(frame_records),
         "per_class": class_stats,
         "output_manifest_path": str(output_manifest_path) if output_manifest_path else None,

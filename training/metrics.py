@@ -195,17 +195,79 @@ def bootstrap_auc_ci(
     probabilities: Sequence[float],
     labels: Sequence[int],
     *,
+    video_ids: Sequence[str] | None = None,
+    aggregate: str = "video",
     n_bootstrap: int = 1000,
     confidence: float = 0.95,
     seed: int = 42,
 ) -> tuple[float, float, float]:
-    """Compute point AUC and stratified bootstrap confidence interval (auc, ci_low, ci_high)."""
+    """Compute point AUC and stratified bootstrap CI, resampling at the video level when video_ids are given."""
     if len(probabilities) != len(labels) or not probabilities:
         raise ValueError("Bootstrap AUC CI requires equally sized, non-empty sequences")
     if not 0.0 < confidence < 1.0:
         raise ValueError("confidence must lie strictly in (0, 1)")
     if n_bootstrap < 10:
         raise ValueError("n_bootstrap must be at least 10")
+    if aggregate not in {"video", "frame"}:
+        raise ValueError(f"aggregate must be 'video' or 'frame', got {aggregate!r}")
+
+    rng = np.random.default_rng(seed)
+
+    if video_ids is not None:
+        if len(video_ids) != len(probabilities):
+            raise ValueError("video_ids must match probabilities and labels length")
+        grouped_scores: dict[str, list[float]] = defaultdict(list)
+        grouped_labels: dict[str, int] = {}
+        for vid, prob, lbl in zip(video_ids, probabilities, labels):
+            vid_key = str(vid)
+            lbl_int = int(lbl)
+            if vid_key in grouped_labels and grouped_labels[vid_key] != lbl_int:
+                raise ValueError(f"Inconsistent labels for video_id={vid_key!r}")
+            grouped_labels[vid_key] = lbl_int
+            grouped_scores[vid_key].append(float(prob))
+
+        pos_vids = sorted(v for v, lbl in grouped_labels.items() if lbl == 1)
+        neg_vids = sorted(v for v, lbl in grouped_labels.items() if lbl == 0)
+        if not pos_vids or not neg_vids:
+            return 0.5, 0.5, 0.5
+
+        vid_mean_score = {v: sum(grouped_scores[v]) / len(grouped_scores[v]) for v in grouped_scores}
+        if aggregate == "video":
+            ordered_vids = pos_vids + neg_vids
+            point_scores = [vid_mean_score[v] for v in ordered_vids]
+            point_labels = [1] * len(pos_vids) + [0] * len(neg_vids)
+        else:
+            point_scores = [float(p) for p in probabilities]
+            point_labels = [int(y) for y in labels]
+
+        point_auc = calculate_auc(point_scores, point_labels)
+        n_pos = len(pos_vids)
+        n_neg = len(neg_vids)
+        boot_aucs: list[float] = []
+
+        for _ in range(n_bootstrap):
+            sampled_pos = [pos_vids[i] for i in rng.integers(0, n_pos, size=n_pos)]
+            sampled_neg = [neg_vids[i] for i in rng.integers(0, n_neg, size=n_neg)]
+            if aggregate == "video":
+                boot_scores = [vid_mean_score[v] for v in sampled_pos] + [vid_mean_score[v] for v in sampled_neg]
+                boot_labels = [1] * n_pos + [0] * n_neg
+            else:
+                boot_scores = []
+                boot_labels = []
+                for v in sampled_pos:
+                    scores = grouped_scores[v]
+                    boot_scores.extend(scores)
+                    boot_labels.extend([1] * len(scores))
+                for v in sampled_neg:
+                    scores = grouped_scores[v]
+                    boot_scores.extend(scores)
+                    boot_labels.extend([0] * len(scores))
+            boot_aucs.append(calculate_auc(boot_scores, boot_labels))
+
+        alpha = 1.0 - confidence
+        ci_low = float(np.percentile(boot_aucs, 100.0 * (alpha / 2.0)))
+        ci_high = float(np.percentile(boot_aucs, 100.0 * (1.0 - alpha / 2.0)))
+        return float(round(point_auc, 4)), float(round(ci_low, 4)), float(round(ci_high, 4))
 
     pos_probs = np.asarray(
         [float(p) for p, y in zip(probabilities, labels) if int(y) == 1],
@@ -219,11 +281,10 @@ def bootstrap_auc_ci(
         return 0.5, 0.5, 0.5
 
     point_auc = calculate_auc(probabilities, labels)
-    rng = np.random.default_rng(seed)
     n_pos = len(pos_probs)
     n_neg = len(neg_probs)
     boot_labels = [1] * n_pos + [0] * n_neg
-    boot_aucs: list[float] = []
+    boot_aucs = []
 
     for _ in range(n_bootstrap):
         pos_sample = pos_probs[rng.integers(0, n_pos, size=n_pos)]
@@ -235,6 +296,27 @@ def bootstrap_auc_ci(
     ci_low = float(np.percentile(boot_aucs, 100.0 * (alpha / 2.0)))
     ci_high = float(np.percentile(boot_aucs, 100.0 * (1.0 - alpha / 2.0)))
     return float(round(point_auc, 4)), float(round(ci_low, 4)), float(round(ci_high, 4))
+
+
+def bootstrap_video_auc_ci(
+    video_ids: Sequence[str],
+    probabilities: Sequence[float],
+    labels: Sequence[int],
+    *,
+    n_bootstrap: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 42,
+) -> tuple[float, float, float]:
+    """Compute video-level point AUC and stratified video-resampled bootstrap confidence interval."""
+    return bootstrap_auc_ci(
+        probabilities,
+        labels,
+        video_ids=video_ids,
+        aggregate="video",
+        n_bootstrap=n_bootstrap,
+        confidence=confidence,
+        seed=seed,
+    )
 
 
 def compute_all_metrics(
@@ -257,9 +339,11 @@ def compute_all_metrics(
     acc = (tp + tn) / total if total > 0 else 0.0
     precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
     f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
 
     has_both_classes = any(y == 0 for y in labels) and any(y == 1 for y in labels)
+    balanced_accuracy = (recall + specificity) / 2.0 if has_both_classes else 0.5
     if has_both_classes:
         auc_score = calculate_auc(probabilities, labels)
         eer_score, eer_threshold = calculate_eer(probabilities, labels)
@@ -287,6 +371,7 @@ def compute_all_metrics(
 
     return {
         "accuracy": round(acc, 4),
+        "balanced_accuracy": round(balanced_accuracy, 4),
         "precision": round(precision, 4),
         "recall": round(recall, 4),
         "f1": round(f1, 4),
@@ -384,21 +469,30 @@ def save_raw_predictions_csv(
 def save_frame_predictions_csv(
     prediction_rows: Sequence[Mapping[str, Any]],
     output_csv_path: str | Path,
+    *,
+    include_fold: bool = False,
 ) -> Path:
-    """Save per-frame raw prediction rows (video_id, frame_id, label, score) to CSV."""
+    """Save per-frame raw prediction rows to CSV."""
     csv_path = Path(output_csv_path)
     csv_path.parent.mkdir(parents=True, exist_ok=True)
-    fieldnames = ["video_id", "frame_id", "label", "score"]
+    fieldnames = (
+        ["video_id", "fold", "frame_id", "label", "score"]
+        if include_fold
+        else ["video_id", "frame_id", "label", "score"]
+    )
     with csv_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
         writer.writeheader()
         for row in prediction_rows:
-            writer.writerow({
+            out_row = {
                 "video_id": row["video_id"],
                 "frame_id": row["frame_id"],
                 "label": row["label"],
                 "score": row["score"],
-            })
+            }
+            if include_fold:
+                out_row["fold"] = row.get("fold", "")
+            writer.writerow(out_row)
     return csv_path
 
 
@@ -719,6 +813,7 @@ def select_operating_thresholds(
 __all__ = [
     "aggregate_frame_predictions_by_video",
     "bootstrap_auc_ci",
+    "bootstrap_video_auc_ci",
     "calculate_auc",
     "calculate_average_precision",
     "calculate_brier",

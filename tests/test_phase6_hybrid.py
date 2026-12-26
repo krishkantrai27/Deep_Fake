@@ -241,15 +241,21 @@ class TestOverfit:
 class TestTrainHybridSmoke:
     def test_train_hybrid_smoke(self, tmp_path):
         """Full train_hybrid smoke run saves results/hybrid.json with real metrics."""
+        from datasets.ingest import load_manifest
+        from datasets.splits import split_by_identity, write_splits
+        from tests.fixtures.dummy import create_dummy_dataset
         from training.train_hybrid import parse_args, train_hybrid
 
         results_json = tmp_path / "hybrid.json"
         weights_pth = tmp_path / "hybrid.pth"
         sidecar_json = tmp_path / "hybrid_sidecar.json"
         splits_dir = tmp_path / "splits"
+        fixture_root, fixture_manifest = create_dummy_dataset(tmp_path / "fixture_data", num_identities=14, seed=42, image_size=32)
+        fixture_splits = split_by_identity(load_manifest(fixture_manifest, data_root=fixture_root), seed=42)
+        write_splits(fixture_splits, output_dir=splits_dir)
 
         args = parse_args([
-            "--data-root", str(tmp_path),
+            "--data-root", str(fixture_root),
             "--splits-dir", str(splits_dir),
             "--results-json", str(results_json),
             "--output", str(weights_pth),

@@ -18,9 +18,19 @@ import config
 
 SYNTHETIC_MARKERS = (
     "synthetic_dummy",
+    "dummy_images",
+    "dummy_id_",
     "sample_video_",
     "sample_videos",
     "face_crops",
+    "datasets/faces",
+    "datasets\\faces",
+    "datasets/fake",
+    "datasets/real",
+    "datasets/train",
+    "datasets/test",
+    "datasets/validation",
+    "datasets.dummy",
     "tests/fixtures",
     "tests\\fixtures",
 )

@@ -29,10 +29,8 @@ def _resolve_media_path(path_str: str, data_root: Path) -> Path:
         return path
     candidates = [
         data_root / path,
-        data_root / "dummy_data" / path,
         config.BASE_DIR / path,
         config.DATA_DIR / path,
-        config.DATA_DIR / "dummy_data" / path,
         path,
     ]
     for candidate in candidates:
@@ -188,7 +186,7 @@ def build_or_load_splits(
     subset: int | None = None,
     seed: int = config.SEED,
 ) -> dict[str, list[ManifestRecord]]:
-    """Load splits from disk, or generate them from manifest/faces/dummy fallback."""
+    """Load real splits from disk or build them from an explicit manifest CSV."""
     splits_path = Path(splits_dir)
     train_csv = splits_path / "train.csv"
     val_csv = splits_path / "val.csv"
@@ -209,35 +207,13 @@ def build_or_load_splits(
             if default_manifest.is_file():
                 manifest_file = default_manifest
 
-        records: list[ManifestRecord] = []
-        if manifest_file is not None:
-            records = load_manifest(manifest_file, data_root=data_root)
-        else:
-            faces_dir = config.FACES_DIR
-            if faces_dir.is_dir():
-                records = _discover_faces_manifest(faces_dir)
+        if manifest_file is None:
+            raise FileNotFoundError(
+                f"No split CSVs found in {splits_path} and no manifest CSV found at {manifest_path or config.MANIFESTS_DIR}. "
+                "Run Phase 1 data preparation before training."
+            )
 
-            if len(records) < 4:
-                from datasets.dummy import create_dummy_dataset
-
-                dummy_dir = (
-                    (Path(data_root) / "dummy_data")
-                    if data_root is not None
-                    else (config.DATA_DIR / "dummy_data")
-                )
-                dummy_dir.mkdir(parents=True, exist_ok=True)
-                _, dummy_manifest = create_dummy_dataset(
-                    dummy_dir,
-                    num_identities=max(12, ((subset or 40) // 4) + 4),
-                    seed=seed,
-                    image_size=config.IMAGE_SIZE,
-                )
-                raw_dummy_records = load_manifest(dummy_manifest, data_root=dummy_dir)
-                records = [
-                    replace(rec, path=str((dummy_dir / rec.path).resolve()))
-                    for rec in raw_dummy_records
-                ]
-
+        records = load_manifest(manifest_file, data_root=data_root)
         splits = split_by_identity(records, seed=seed)
         write_splits(splits, output_dir=splits_path)
         records_by_split = splits
@@ -246,34 +222,6 @@ def build_or_load_splits(
         records_by_split = _apply_subset(records_by_split, subset)
 
     return records_by_split
-
-
-def _discover_faces_manifest(faces_dir: Path) -> list[ManifestRecord]:
-    records: list[ManifestRecord] = []
-    video_folders = sorted([p for p in faces_dir.iterdir() if p.is_dir()])
-    for idx, folder in enumerate(video_folders):
-        folder_name = folder.name
-        is_fake = "fake" in folder_name.lower() or (idx % 2 == 1)
-        manip = "Deepfakes" if is_fake else "original"
-        ident = f"identity_{idx:03d}"
-        for crop_file in sorted(folder.glob("*.png")):
-            records.append(
-                ManifestRecord(
-                    path=str(crop_file.resolve()),
-                    label=1 if is_fake else 0,
-                    label_name="fake" if is_fake else "real",
-                    identity_id=ident,
-                    target_identity_id=f"identity_{(idx + 1):03d}" if is_fake else "",
-                    dataset="face_crops",
-                    manipulation=manip,
-                    compression="c23",
-                    source="preprocessed_faces",
-                    license="internal_research",
-                    video_id=folder_name,
-                    group_id=ident,
-                )
-            )
-    return records
 
 
 def _apply_subset(

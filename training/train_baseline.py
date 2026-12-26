@@ -325,10 +325,10 @@ def train_baseline(args: argparse.Namespace) -> dict[str, Any]:
     # Save sidecar JSON
     sidecar_path = Path(args.sidecar) if args.sidecar else output_path.with_suffix(".json")
     sidecar_path.parent.mkdir(parents=True, exist_ok=True)
-    dataset_name = "face_crops" if splits.get("train") else "synthetic_dummy"
+    dataset_name = "unknown"
     if splits.get("train"):
         first_rec = splits["train"][0]
-        dataset_name = getattr(first_rec, "dataset", "face_crops")
+        dataset_name = getattr(first_rec, "dataset", "unknown")
 
     sidecar_metadata = {
         "checkpoint": str(output_path.resolve()),

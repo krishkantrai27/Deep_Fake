@@ -5,7 +5,23 @@ from pathlib import Path
 import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SYNTHETIC_MARKERS = ("synthetic_dummy", "face_crops", "sample_videos", "tests/fixtures", "tests\\fixtures")
+SYNTHETIC_MARKERS = (
+    "synthetic_dummy",
+    "dummy_images",
+    "dummy_id_",
+    "face_crops",
+    "sample_videos",
+    "datasets/faces",
+    "datasets\\faces",
+    "datasets/fake",
+    "datasets/real",
+    "datasets/train",
+    "datasets/test",
+    "datasets/validation",
+    "datasets.dummy",
+    "tests/fixtures",
+    "tests\\fixtures",
+)
 
 
 def test_fixtures_quarantined_and_split_csvs_relative_only() -> None:
@@ -29,12 +45,27 @@ def test_no_synthetic_data_in_active_splits_or_results() -> None:
             assert marker not in text, f"Synthetic marker {marker!r} found in {path}"
 
     results_dir = REPO_ROOT / "results"
+    forbidden_metrics = (
+        "0.6862",
+        "0.6725",
+        "0.6521",
+        "0.5625",
+        "0.7431",
+    )
+    doc_safe_markers = {
+        "tests/fixtures",
+        "tests\\fixtures",
+    }
     for path in results_dir.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in {".json", ".csv", ".md"}:
             continue
         text = path.read_text(encoding="utf-8").lower()
-        for forbidden in ("0.6862", "0.6725", "0.6521", "0.5625", "0.7431", "face_crops", "synthetic_dummy"):
-            assert forbidden not in text, f"Synthetic result content {forbidden!r} found in {path}"
+        for forbidden in forbidden_metrics:
+            assert forbidden not in text, f"Synthetic metric {forbidden!r} found in {path}"
+        for marker in SYNTHETIC_MARKERS:
+            if path.suffix.lower() == ".md" and marker in doc_safe_markers:
+                continue
+            assert marker.lower() not in text, f"Synthetic result content {marker!r} found in {path}"
 
 
 def test_colab_and_phase12_shell_artifacts_valid() -> None:

@@ -1,4 +1,4 @@
-"""Synthetic dummy dataset generator for CPU tests ONLY (explicitly labelled as dummy)."""
+"""Synthetic dummy dataset generator for unit tests only."""
 
 from __future__ import annotations
 
@@ -17,11 +17,7 @@ def create_dummy_dataset(
     seed: int = 42,
     image_size: int = 64,
 ) -> tuple[Path, Path]:
-    """Create a tiny synthetic dummy image dataset + manifest CSV for tests only.
-
-    Generates real samples per identity and FF++-style swapped fake samples that
-    reference both a source ``identity_id`` and a ``target_identity_id``.
-    """
+    """Create a small synthetic dummy image dataset and manifest CSV for unit tests only."""
     if num_identities < 4:
         raise ValueError("num_identities must be at least 4 to form coupled pairs and 3 splits")
 
@@ -32,7 +28,6 @@ def create_dummy_dataset(
     rng = np.random.default_rng(seed)
     records: list[ManifestRecord] = []
 
-    # Create 2 real images per identity
     for idx in range(num_identities):
         ident = f"dummy_id_{idx:03d}"
         for sample_idx in range(2):
@@ -54,8 +49,6 @@ def create_dummy_dataset(
                 )
             )
 
-    # Create paired FF++-style fake images between disjoint pairs (0<->1, 2<->3, ...)
-    # so multiple independent connected clusters exist for 80/10/10 splitting.
     for idx in range(0, num_identities - 1, 2):
         src = f"dummy_id_{idx:03d}"
         tgt = f"dummy_id_{idx + 1:03d}"

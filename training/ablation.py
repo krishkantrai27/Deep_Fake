@@ -22,6 +22,7 @@ from training.train_baselines import (
 DEFAULT_ABLATION_SEEDS: tuple[int, ...] = (42, 101, 202)
 METRIC_KEYS: tuple[str, ...] = (
     "accuracy",
+    "balanced_accuracy",
     "precision",
     "recall",
     "f1",
