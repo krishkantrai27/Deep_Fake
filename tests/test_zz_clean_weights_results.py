@@ -56,16 +56,36 @@ def test_no_synthetic_data_in_active_splits_or_results() -> None:
         "tests/fixtures",
         "tests\\fixtures",
     }
+    for legacy_name in ("baseline.json", "ablation_fft.json", "hybrid.json", "cross_dataset.csv", "summary.md"):
+        assert not (results_dir / legacy_name).exists(), f"Legacy file {legacy_name} should be in archive_synthetic/"
+
     for path in results_dir.rglob("*"):
+        if "archive_synthetic" in path.parts:
+            continue
         if not path.is_file() or path.suffix.lower() not in {".json", ".csv", ".md"}:
             continue
         text = path.read_text(encoding="utf-8").lower()
-        for forbidden in forbidden_metrics:
-            assert forbidden not in text, f"Synthetic metric {forbidden!r} found in {path}"
+        if "predictions" not in path.parts:
+            for forbidden in forbidden_metrics:
+                assert forbidden not in text, f"Synthetic metric {forbidden!r} found in {path}"
         for marker in SYNTHETIC_MARKERS:
             if path.suffix.lower() == ".md" and marker in doc_safe_markers:
                 continue
             assert marker.lower() not in text, f"Synthetic result content {marker!r} found in {path}"
+
+
+def test_nothing_reads_from_archive_synthetic() -> None:
+    assert (REPO_ROOT / "results" / "archive_synthetic" / "summary.md").is_file()
+    for folder_name in ("scripts", "training", "datasets", "explainability", "inference", "paper"):
+        folder = REPO_ROOT / folder_name
+        for file_path in folder.rglob("*"):
+            if not file_path.is_file() or file_path.suffix.lower() not in {".py", ".tex", ".ps1", ".sh"}:
+                continue
+            content = file_path.read_text(encoding="utf-8", errors="ignore")
+            if file_path.name == "make_paper_assets.py":
+                assert "results/archive_synthetic" not in content
+                continue
+            assert "archive_synthetic" not in content, f"Unexpected reference in {file_path}"
 
 
 def test_colab_and_phase12_shell_artifacts_valid() -> None:

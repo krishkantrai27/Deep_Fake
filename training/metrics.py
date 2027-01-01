@@ -319,6 +319,93 @@ def bootstrap_video_auc_ci(
     )
 
 
+def paired_bootstrap_auc_diff_ci(
+    video_ids: Sequence[str],
+    probabilities_a: Sequence[float],
+    probabilities_b: Sequence[float],
+    labels: Sequence[int],
+    *,
+    n_bootstrap: int = 1000,
+    confidence: float = 0.95,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Compute paired video-level bootstrap CI for AUC(b) - AUC(a) using identical resampled videos."""
+    if not (len(video_ids) == len(probabilities_a) == len(probabilities_b) == len(labels)) or not video_ids:
+        raise ValueError("Paired bootstrap AUC diff requires equally sized, non-empty sequences")
+    if not 0.0 < confidence < 1.0:
+        raise ValueError("confidence must lie strictly in (0, 1)")
+    if n_bootstrap < 10:
+        raise ValueError("n_bootstrap must be at least 10")
+
+    grouped_a: dict[str, list[float]] = defaultdict(list)
+    grouped_b: dict[str, list[float]] = defaultdict(list)
+    grouped_labels: dict[str, int] = {}
+
+    for vid, pa, pb, lbl in zip(video_ids, probabilities_a, probabilities_b, labels):
+        vid_key = str(vid)
+        lbl_int = int(lbl)
+        if lbl_int not in (0, 1):
+            raise ValueError(f"Labels must be binary 0/1, got {lbl_int}")
+        if vid_key in grouped_labels and grouped_labels[vid_key] != lbl_int:
+            raise ValueError(f"Inconsistent labels for video_id={vid_key!r}")
+        grouped_labels[vid_key] = lbl_int
+        grouped_a[vid_key].append(float(pa))
+        grouped_b[vid_key].append(float(pb))
+
+    pos_vids = sorted(v for v, lbl in grouped_labels.items() if lbl == 1)
+    neg_vids = sorted(v for v, lbl in grouped_labels.items() if lbl == 0)
+    if not pos_vids or not neg_vids:
+        raise ValueError("Paired bootstrap AUC diff requires both real (0) and fake (1) videos")
+
+    mean_a = {v: sum(grouped_a[v]) / len(grouped_a[v]) for v in grouped_labels}
+    mean_b = {v: sum(grouped_b[v]) / len(grouped_b[v]) for v in grouped_labels}
+
+    ordered_vids = pos_vids + neg_vids
+    point_labels = [1] * len(pos_vids) + [0] * len(neg_vids)
+    auc_a = calculate_auc([mean_a[v] for v in ordered_vids], point_labels)
+    auc_b = calculate_auc([mean_b[v] for v in ordered_vids], point_labels)
+    auc_diff = auc_b - auc_a
+
+    rng = np.random.default_rng(seed)
+    n_pos = len(pos_vids)
+    n_neg = len(neg_vids)
+    boot_labels = [1] * n_pos + [0] * n_neg
+    boot_diffs: list[float] = []
+
+    for _ in range(n_bootstrap):
+        sampled_pos = [pos_vids[i] for i in rng.integers(0, n_pos, size=n_pos)]
+        sampled_neg = [neg_vids[i] for i in rng.integers(0, n_neg, size=n_neg)]
+        boot_vids = sampled_pos + sampled_neg
+        boot_auc_a = calculate_auc([mean_a[v] for v in boot_vids], boot_labels)
+        boot_auc_b = calculate_auc([mean_b[v] for v in boot_vids], boot_labels)
+        boot_diffs.append(boot_auc_b - boot_auc_a)
+
+    boot_arr = np.asarray(boot_diffs, dtype=np.float64)
+    alpha = 1.0 - confidence
+    ci_low = float(np.percentile(boot_arr, 100.0 * (alpha / 2.0)))
+    ci_high = float(np.percentile(boot_arr, 100.0 * (1.0 - alpha / 2.0)))
+    p_le = float(np.mean(boot_arr <= 0.0))
+    p_ge = float(np.mean(boot_arr >= 0.0))
+    p_value = min(1.0, 2.0 * min(p_le, p_ge))
+
+    return {
+        "auc_a": round(float(auc_a), 4),
+        "auc_b": round(float(auc_b), 4),
+        "auc_diff": round(float(auc_diff), 4),
+        "auc_diff_ci_95": [round(ci_low, 4), round(ci_high, 4)],
+        "auc_diff_bootstrap_std": round(float(np.std(boot_arr, ddof=1)), 4),
+        "p_value_two_sided": round(p_value, 4),
+        "n_videos": len(ordered_vids),
+        "n_real": n_neg,
+        "n_fake": n_pos,
+        "n_bootstrap": int(n_bootstrap),
+        "confidence": float(confidence),
+        "seed": int(seed),
+        "resampling_unit": "video",
+        "paired": True,
+    }
+
+
 def compute_all_metrics(
     probabilities: Sequence[float],
     labels: Sequence[int],
@@ -822,6 +909,7 @@ __all__ = [
     "calculate_eer",
     "calculate_roc_curve",
     "compute_all_metrics",
+    "paired_bootstrap_auc_diff_ci",
     "plot_roc_curve",
     "save_baseline_results",
     "save_frame_predictions_csv",

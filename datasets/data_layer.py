@@ -45,13 +45,14 @@ from datasets.splits import (
     split_by_identity,
     stratified_group_kfold_split,
     summarize_5fold_splits,
+    validate_min_test_real_videos,
     verify_no_identity_leakage,
     write_5fold_splits,
     write_splits,
 )
 from image.face_aligner import extract_and_align_largest_face
 from models import MODEL_REGISTRY, get_model_spec
-from video.preprocess import cache_spectral_map, process_single_video
+from video.preprocess import cache_spectral_map, process_single_video, write_phase1_face_stats
 
 logger = logging.getLogger(__name__)
 
@@ -963,6 +964,8 @@ def cache_source_items(
     }
     no_face_video_ids: list[str] = []
     dropped_video_ids: list[str] = []
+    per_video_stats: list[dict[str, Any]] = []
+    total_frames_skipped = 0
     cache_hits = 0
 
     for item in items:
@@ -1027,9 +1030,27 @@ def cache_source_items(
             )
             if res["video_skipped_resumed"]:
                 cache_hits += 1
-            if int(res["faces_aligned"]) == 0:
+            total_frames_skipped += int(res.get("frames_skipped", 0))
+            valid_detected = int(res.get("valid_frames_detected", res["faces_aligned"]))
+            if valid_detected == 0:
                 no_face_video_ids.append(item.item_id)
-            if res["dropped"] or not res["crop_paths"]:
+            is_dropped = bool(res["dropped"] or not res["crop_paths"])
+            per_video_stats.append(
+                {
+                    "video_id": item.item_id,
+                    "source_filename": item.media_path.name if item.media_path else item.item_id,
+                    "label": cls_key,
+                    "group_id": item.group_id,
+                    "frames_sampled": int(res.get("frames_sampled", 0)),
+                    "valid_frames": valid_detected,
+                    "frames_skipped_no_face": int(res.get("frames_skipped", 0)),
+                    "multi_face_frames": res.get("multi_face_frames"),
+                    "multi_face_frame_indices": list(res.get("multi_face_frame_indices", [])),
+                    "dropped": is_dropped,
+                    "status": str(res.get("status", "unknown")),
+                }
+            )
+            if is_dropped:
                 class_stats[cls_key]["dropped"] += 1
                 dropped_video_ids.append(item.item_id)
                 continue
@@ -1076,6 +1097,8 @@ def cache_source_items(
             ", ".join(no_face_video_ids),
         )
     has_group_ids = any(item.has_group_id for item in items)
+    multi_counts = [entry["multi_face_frames"] for entry in per_video_stats]
+    all_multi_measured = bool(per_video_stats) and all(val is not None for val in multi_counts)
     return records, {
         "source": source.name,
         "kind": source.kind,
@@ -1088,14 +1111,22 @@ def cache_source_items(
         "limitations_note": None if has_group_ids else NO_GROUP_IDS_LIMITATION,
         "temporal_models_applicable": source.kind == "video",
         "cache_hits": cache_hits,
+        "total_frames_skipped_no_face": total_frames_skipped,
         "no_face_video_count": len(no_face_video_ids),
         "no_face_video_ids": no_face_video_ids,
         "dropped_video_count": len(dropped_video_ids),
         "dropped_video_ids": dropped_video_ids,
         "surviving_real_videos": class_stats["real"]["kept"],
         "surviving_fake_videos": class_stats["fake"]["kept"],
+        "total_multi_face_frames": (
+            sum(int(val) for val in multi_counts if val is not None) if all_multi_measured else None
+        ),
+        "videos_with_multi_face_frames": (
+            sum(1 for val in multi_counts if val is not None and int(val) > 0) if all_multi_measured else None
+        ),
         "cached_frames": len(records),
         "per_class": class_stats,
+        "per_video_stats": per_video_stats,
     }
 
 
@@ -1162,9 +1193,27 @@ def run_data_layer_pipeline(
                 min_test_real_videos=src.min_test_real_videos,
                 check_frame_hashes=True,
             )
+            validate_min_test_real_videos(folds, min_test_real_videos=src.min_test_real_videos)
             cfg.manifests_dir.mkdir(parents=True, exist_ok=True)
             cached_manifest_path = cfg.manifests_dir / f"{_source_slug(src.name)}_cached.csv"
             write_manifest(cached_records, cached_manifest_path)
+
+            if Path("/kaggle/working").is_dir():
+                results_target = Path("/kaggle/working/results/phase1_face_stats.json")
+            elif cfg.splits_dir.resolve() != config.SPLITS_DIR.resolve():
+                results_target = cfg.splits_dir.parent / "results" / "phase1_face_stats.json"
+            else:
+                results_target = config.RESULTS_DIR / "phase1_face_stats.json"
+
+            face_stats_path = write_phase1_face_stats(
+                cache_report,
+                output_path=results_target,
+                extra_metadata={
+                    "source": src.name,
+                    "license": src.license_note,
+                },
+            )
+            compact_report = {k: v for k, v in cache_report.items() if k != "per_video_stats"}
 
             applicability = build_source_applicability_report([src], model_names=model_names)
             written_cv = write_5fold_splits(
@@ -1175,7 +1224,13 @@ def run_data_layer_pipeline(
                 check_frame_hashes=True,
                 extra_metadata={
                     "source": src.name,
-                    "source_report": cache_report,
+                    "source_report": compact_report,
+                    "no_face_video_count": int(cache_report["no_face_video_count"]),
+                    "no_face_video_ids": list(cache_report["no_face_video_ids"]),
+                    "surviving_real_videos": int(cache_report["surviving_real_videos"]),
+                    "surviving_fake_videos": int(cache_report["surviving_fake_videos"]),
+                    "min_test_real_videos_revalidated": True,
+                    "phase1_face_stats_path": str(face_stats_path),
                     "applicability": applicability,
                 },
             )

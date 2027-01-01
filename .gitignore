@@ -11,6 +11,10 @@ data/*.sqlite3
 data/*.sqlite3-shm
 data/*.sqlite3-wal
 weights/*.pth
+*.pth
+*.zip
+weights/
+cache/
 node_modules/
 dist/
 .DS_Store

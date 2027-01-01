@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -57,9 +58,10 @@ def test_no_face_videos_logged_and_surviving_min_real_gate(
         vid_prefix = source_info.split(" ")[0]
         if vid_prefix.startswith(("real_000", "real_001", "fake_002")):
             return None, {"status": "no_face", "face_count": 0}
-        digest = abs(hash(source_info))
+        digest = hashlib.sha256(source_info.encode("utf-8")).digest()
         arr = np.asarray(image.convert("RGB").resize((target_size, target_size))).copy()
-        arr[0, 0, :] = [digest & 0xFF, (digest >> 8) & 0xFF, (digest >> 16) & 0xFF]
+        arr[0, 0, :] = list(digest[:3])
+        arr[0, 1, :] = list(digest[3:6])
         return Image.fromarray(arr, mode="RGB"), {"status": "ok", "face_count": 1}
 
     caplog.set_level(logging.WARNING, logger="video.preprocess")

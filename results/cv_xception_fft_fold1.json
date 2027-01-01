@@ -1,0 +1,300 @@
+{
+  "model_name": "xception_fft",
+  "fold": 1,
+  "timestamp": "2026-12-28T16:44:36.829518+00:00",
+  "seed": 42,
+  "git_commit_hash": "f5cc574cd82b4d5e4ff18ad885b3d883cb57800e",
+  "config": {
+    "model_name": "xception_fft",
+    "input_channels": 4,
+    "is_temporal": false,
+    "seq_len": 1,
+    "image_size": 299,
+    "epochs": 6,
+    "batch_size": 16,
+    "grad_accum_steps": 2,
+    "effective_batch_size": 32,
+    "use_amp": true,
+    "lr": 0.0001,
+    "weight_decay": 1e-05,
+    "optimizer": "AdamW",
+    "scheduler": "CosineAnnealingLR",
+    "pos_weight": 0.252058,
+    "seed": 42,
+    "pretrained": true,
+    "device": "cuda",
+    "early_stopping_patience": 4,
+    "min_val_auc": null,
+    "n_bootstrap": 1000,
+    "git_commit_hash": "f5cc574cd82b4d5e4ff18ad885b3d883cb57800e"
+  },
+  "config_path": "/kaggle/working/results/cv_xception_fft_fold1_config.json",
+  "checkpoint": "/kaggle/working/weights/cv_xception_fft_fold1.pth",
+  "checkpoint_sha256": "738343897f94abafd35a77693156c7a4047caef6537a110471dd62879a698238",
+  "resume_checkpoint": "/kaggle/working/weights/cv_xception_fft_fold1_resume.pth",
+  "resumed_from_epoch": null,
+  "best_epoch": 4,
+  "early_stopped_epoch": null,
+  "epoch_history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.164008,
+      "val_loss": 0.13848,
+      "val_frame_auc": 0.9315,
+      "val_video_auc": 0.9535,
+      "lr": 0.0001,
+      "is_best": true
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.080122,
+      "val_loss": 0.1483,
+      "val_frame_auc": 0.9478,
+      "val_video_auc": 0.9666,
+      "lr": 9.336825748732972e-05,
+      "is_best": true
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.044795,
+      "val_loss": 0.163148,
+      "val_frame_auc": 0.9302,
+      "val_video_auc": 0.9543,
+      "lr": 7.525e-05,
+      "is_best": false
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.034334,
+      "val_loss": 0.119887,
+      "val_frame_auc": 0.963,
+      "val_video_auc": 0.9798,
+      "lr": 5.0499999999999994e-05,
+      "is_best": true
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.024616,
+      "val_loss": 0.140881,
+      "val_frame_auc": 0.9569,
+      "val_video_auc": 0.9701,
+      "lr": 2.575000000000001e-05,
+      "is_best": false
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.019115,
+      "val_loss": 0.166271,
+      "val_frame_auc": 0.9499,
+      "val_video_auc": 0.971,
+      "lr": 7.631742512670284e-06,
+      "is_best": false
+    }
+  ],
+  "train_losses": [
+    0.164008,
+    0.080122,
+    0.044795,
+    0.034334,
+    0.024616,
+    0.019115
+  ],
+  "val_loss": 0.119887,
+  "test_loss": 0.111818,
+  "val_metrics": {
+    "accuracy": 0.8967,
+    "balanced_accuracy": 0.8749,
+    "precision": 0.9566,
+    "recall": 0.9117,
+    "f1": 0.9336,
+    "auc": 0.963,
+    "eer": 0.114,
+    "eer_threshold": 0.7182,
+    "ece": 0.0583,
+    "brier": 0.0772,
+    "per_manipulation_recall": {
+      "DFDC_synthesis": 0.9117
+    },
+    "confusion_matrix": {
+      "tp": 970,
+      "tn": 228,
+      "fp": 44,
+      "fn": 94
+    },
+    "sample_counts": {
+      "total": 1336,
+      "real": 272,
+      "fake": 1064
+    },
+    "loss": 0.1199
+  },
+  "val_video_metrics": {
+    "accuracy": 0.9167,
+    "balanced_accuracy": 0.9039,
+    "precision": 0.9688,
+    "recall": 0.9254,
+    "f1": 0.9466,
+    "auc": 0.9798,
+    "eer": 0.1176,
+    "eer_threshold": 0.6228,
+    "ece": 0.0595,
+    "brier": 0.0504,
+    "per_manipulation_recall": {
+      "DFDC_synthesis": 0.9254
+    },
+    "confusion_matrix": {
+      "tp": 62,
+      "tn": 15,
+      "fp": 2,
+      "fn": 5
+    },
+    "sample_counts": {
+      "total": 84,
+      "real": 17,
+      "fake": 67
+    },
+    "loss": 0.1199
+  },
+  "test_metrics": {
+    "accuracy": 0.8978,
+    "balanced_accuracy": 0.8833,
+    "precision": 0.967,
+    "recall": 0.9061,
+    "f1": 0.9355,
+    "auc": 0.9597,
+    "eer": 0.1153,
+    "eer_threshold": 0.6586,
+    "ece": 0.0675,
+    "brier": 0.0761,
+    "per_manipulation_recall": {
+      "DFDC_synthesis": 0.9061
+    },
+    "confusion_matrix": {
+      "tp": 849,
+      "tn": 179,
+      "fp": 29,
+      "fn": 88
+    },
+    "sample_counts": {
+      "total": 1145,
+      "real": 208,
+      "fake": 937
+    },
+    "loss": 0.1118,
+    "auc_ci_95": [
+      0.9132,
+      0.9915
+    ],
+    "auc_bootstrap_point": 0.9597
+  },
+  "test_video_metrics": {
+    "accuracy": 0.9167,
+    "balanced_accuracy": 0.8892,
+    "precision": 0.9649,
+    "recall": 0.9322,
+    "f1": 0.9483,
+    "auc": 0.9752,
+    "eer": 0.1186,
+    "eer_threshold": 0.6479,
+    "ece": 0.0811,
+    "brier": 0.0494,
+    "per_manipulation_recall": {
+      "DFDC_synthesis": 0.9322
+    },
+    "confusion_matrix": {
+      "tp": 55,
+      "tn": 11,
+      "fp": 2,
+      "fn": 4
+    },
+    "sample_counts": {
+      "total": 72,
+      "real": 13,
+      "fake": 59
+    },
+    "loss": 0.1118,
+    "auc_ci_95": [
+      0.9296,
+      1.0
+    ],
+    "auc_bootstrap_point": 0.9752
+  },
+  "frame_metrics": {
+    "accuracy": 0.8978,
+    "balanced_accuracy": 0.8833,
+    "precision": 0.967,
+    "recall": 0.9061,
+    "f1": 0.9355,
+    "auc": 0.9597,
+    "eer": 0.1153,
+    "eer_threshold": 0.6586,
+    "ece": 0.0675,
+    "brier": 0.0761,
+    "per_manipulation_recall": {
+      "DFDC_synthesis": 0.9061
+    },
+    "confusion_matrix": {
+      "tp": 849,
+      "tn": 179,
+      "fp": 29,
+      "fn": 88
+    },
+    "sample_counts": {
+      "total": 1145,
+      "real": 208,
+      "fake": 937
+    },
+    "loss": 0.1118,
+    "auc_ci_95": [
+      0.9132,
+      0.9915
+    ],
+    "auc_bootstrap_point": 0.9597
+  },
+  "video_metrics": {
+    "accuracy": 0.9167,
+    "balanced_accuracy": 0.8892,
+    "precision": 0.9649,
+    "recall": 0.9322,
+    "f1": 0.9483,
+    "auc": 0.9752,
+    "eer": 0.1186,
+    "eer_threshold": 0.6479,
+    "ece": 0.0811,
+    "brier": 0.0494,
+    "per_manipulation_recall": {
+      "DFDC_synthesis": 0.9322
+    },
+    "confusion_matrix": {
+      "tp": 55,
+      "tn": 11,
+      "fp": 2,
+      "fn": 4
+    },
+    "sample_counts": {
+      "total": 72,
+      "real": 13,
+      "fake": 59
+    },
+    "loss": 0.1118,
+    "auc_ci_95": [
+      0.9296,
+      1.0
+    ],
+    "auc_bootstrap_point": 0.9752
+  },
+  "predictions_csv": {
+    "val": "/kaggle/working/results/predictions/cv_xception_fft_fold1_val_predictions.csv",
+    "val_frames": "/kaggle/working/results/predictions/cv_xception_fft_fold1_val_frame_predictions.csv",
+    "test": "/kaggle/working/results/predictions/cv_xception_fft_fold1_test_predictions.csv",
+    "test_frames": "/kaggle/working/results/predictions/cv_xception_fft_fold1_test_frame_predictions.csv"
+  },
+  "sanity_gate": {
+    "passed": true,
+    "val_frame_auc": 0.963,
+    "val_video_auc": 0.9798,
+    "min_val_auc": null,
+    "min_val_auc_passed": true,
+    "diagnostics": null
+  }
+}

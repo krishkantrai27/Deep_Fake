@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,7 @@ import pytest
 from datasets.data_layer import DEFAULT_CONFIG_PATH, load_data_config, run_data_layer_pipeline
 from datasets.dfdc_sample import (
     build_dfdc_train_sample_manifest,
+    collect_dfdc_phase1_face_stats,
     resolve_kaggle_cache_dir,
     run_dfdc_phase1_pipeline,
 )
@@ -26,10 +28,10 @@ from video.preprocess import create_synthetic_face_video
 
 
 def _fake_align(image: Image.Image, device: str = "cpu", target_size: int = 299, source_info: str = ""):
-    digest = abs(hash(source_info))
+    digest = hashlib.sha256(source_info.encode("utf-8")).digest()
     arr = np.asarray(image.convert("RGB").resize((target_size, target_size))).copy()
-    arr[0, 0, :] = [digest & 0xFF, (digest >> 8) & 0xFF, (digest >> 16) & 0xFF]
-    arr[0, 1, :] = [(digest >> 4) & 0xFF, (digest >> 12) & 0xFF, (digest >> 20) & 0xFF]
+    arr[0, 0, :] = list(digest[:3])
+    arr[0, 1, :] = list(digest[3:6])
     return Image.fromarray(arr, mode="RGB"), {"status": "ok", "face_count": 1}
 
 
@@ -134,6 +136,8 @@ def test_dfdc_manifest_group_id_and_excludes_test_videos(tmp_path: Path) -> None
     assert rows["orig_01.mp4"]["group_id"] == "orig_01.mp4"
     assert rows["fake_01.mp4"]["group_id"] == "orig_01.mp4"
     assert rows["fake_01.mp4"]["original"] == "orig_01.mp4"
+    assert rows["orig_01.mp4"]["license"] == "Kaggle DFDC competition rules"
+    assert rows["fake_01.mp4"]["license"] == "Kaggle DFDC competition rules"
     assert {r.group_id for r in records} == {"orig_01.mp4"}
 
 
@@ -366,3 +370,112 @@ def test_5fold_cv_class_weighted_loss_video_metrics_mean_std_and_ci(tmp_path: Pa
     assert "std" in cv_res["video_summary"]["auc"]
     assert len(cv_res["pooled_test_video_auc_ci_95"]) == 2
     assert cv_res["pooled_test_videos"] == 60
+
+
+def test_collect_dfdc_phase1_face_stats_repairs_null_metadata_and_logs_multiface(tmp_path: Path) -> None:
+    dfdc_root = tmp_path / "dfdc_stats"
+    train_dir = dfdc_root / "train_sample_videos"
+    train_dir.mkdir(parents=True, exist_ok=True)
+
+    base_vid = create_synthetic_face_video(
+        tmp_path / "_tmpl.mp4",
+        num_frames=16,
+        width=48,
+        height=48,
+        has_face=True,
+        seed=9,
+    )
+    vid_bytes = base_vid.read_bytes()
+    base_vid.unlink()
+
+    meta: dict[str, dict[str, str]] = {}
+    for idx in range(12):
+        rname = f"real_{idx:03d}.mp4"
+        (train_dir / rname).write_bytes(vid_bytes)
+        meta[rname] = {"label": "REAL", "split": "train", "original": ""}
+        fname = f"fake_{idx:03d}.mp4"
+        (train_dir / fname).write_bytes(vid_bytes)
+        meta[fname] = {"label": "FAKE", "split": "train", "original": rname}
+    (train_dir / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def _stats_align(image: Image.Image, device: str = "cpu", target_size: int = 299, source_info: str = ""):
+        if source_info.startswith("fake_000"):
+            return None, {"status": "no_face_detected", "face_count": 0}
+        digest = hashlib.sha256(source_info.encode("utf-8")).digest()
+        arr = np.asarray(image.convert("RGB").resize((target_size, target_size))).copy()
+        arr[0, 0, :] = list(digest[:3])
+        arr[0, 1, :] = list(digest[3:6])
+        face_count = 2 if source_info.startswith("real_000") and "(frame 0)" in source_info else 1
+        return Image.fromarray(arr, mode="RGB"), {"status": "face_aligned", "face_count": face_count}
+
+    splits_dir = tmp_path / "splits"
+    results_dir = tmp_path / "results"
+    with patch("video.preprocess.extract_and_align_largest_face", side_effect=_stats_align):
+        res_pipe = run_dfdc_phase1_pipeline(
+            dfdc_root=dfdc_root,
+            manifest_path=tmp_path / "manifests" / "manifest.csv",
+            cached_manifest_path=tmp_path / "manifests" / "cached.csv",
+            cache_dir=tmp_path / "cache",
+            splits_dir=splits_dir,
+            results_dir=results_dir,
+            num_frames=16,
+            target_size=48,
+            device="cpu",
+            min_valid_frames=8,
+            n_folds=5,
+            seed=42,
+            min_test_real_videos=2,
+        )
+
+    summary_path = Path(res_pipe["cv_summary_path"])
+    summary_payload = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary_payload["metadata"].update(
+        {
+            "no_face_video_count": None,
+            "no_face_video_ids": None,
+            "surviving_real_videos": None,
+            "surviving_fake_videos": None,
+            "min_test_real_videos_revalidated": None,
+        }
+    )
+    summary_path.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+
+    with patch("video.preprocess.extract_and_align_largest_face", side_effect=_stats_align):
+        repaired = collect_dfdc_phase1_face_stats(
+            dfdc_root=dfdc_root,
+            manifest_path=tmp_path / "manifests" / "manifest.csv",
+            splits_dir=splits_dir,
+            results_dir=results_dir,
+            num_frames=16,
+            target_size=48,
+            device="cpu",
+            min_valid_frames=8,
+            min_test_real_videos=2,
+        )
+
+    assert repaired["cv_summary_updated"] is True
+    assert repaired["min_test_real_videos_revalidated"] is True
+    assert repaired["no_face_video_count"] == 1
+    assert repaired["surviving_real_videos"] == 12
+    assert repaired["surviving_fake_videos"] == 11
+    assert repaired["total_multi_face_frames"] == 1
+    assert repaired["videos_with_multi_face_frames"] == 1
+
+    fixed_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    for key in (
+        "no_face_video_count",
+        "no_face_video_ids",
+        "surviving_real_videos",
+        "surviving_fake_videos",
+        "min_test_real_videos_revalidated",
+    ):
+        assert fixed_summary["metadata"][key] is not None
+
+    face_stats = json.loads((results_dir / "phase1_face_stats.json").read_text(encoding="utf-8"))
+    assert face_stats["total_videos"] == 24
+    assert face_stats["multi_face_counts_complete"] is True
+    by_name = {entry["source_filename"]: entry for entry in face_stats["videos"]}
+    assert by_name["real_000.mp4"]["valid_frames"] == 16
+    assert by_name["real_000.mp4"]["multi_face_frames"] == 1
+    assert by_name["fake_000.mp4"]["valid_frames"] == 0
+    assert by_name["fake_000.mp4"]["dropped"] is True

@@ -20,7 +20,11 @@ from datasets.splits import (
     validate_min_test_real_videos,
     write_5fold_splits,
 )
-from video.preprocess import preprocess_manifest_cache
+from video.preprocess import (
+    collect_manifest_face_stats,
+    preprocess_manifest_cache,
+    write_phase1_face_stats,
+)
 
 DFDC_MANIFEST_COLUMNS = [
     "path",
@@ -73,7 +77,7 @@ def build_dfdc_train_sample_manifest(
     *,
     output_manifest_path: str | Path | None = None,
     source_name: str = "dfdc_train_sample",
-    license_note: str = "Kaggle DFDC train_sample_videos",
+    license_note: str = "Kaggle DFDC competition rules",
 ) -> tuple[list[ManifestRecord], dict[str, Any]]:
     """Build manifest.csv from DFDC train_sample_videos metadata.json with exact group_id rules."""
     sample_dir = _resolve_dfdc_sample_dir(dfdc_root)
@@ -171,6 +175,104 @@ def build_dfdc_train_sample_manifest(
     return records, summary
 
 
+def _resolve_phase1_results_dir(
+    results_dir: str | Path | None,
+    splits_dir: str | Path,
+) -> Path:
+    if results_dir is not None:
+        return Path(results_dir)
+    if Path("/kaggle/working").is_dir():
+        return Path("/kaggle/working/results")
+    if Path(splits_dir).resolve() != config.SPLITS_DIR.resolve():
+        return Path(splits_dir).parent / "results"
+    return config.RESULTS_DIR
+
+
+def collect_dfdc_phase1_face_stats(
+    *,
+    dfdc_root: str | Path,
+    manifest_path: str | Path = config.MANIFESTS_DIR / "dfdc_train_sample_manifest.csv",
+    splits_dir: str | Path = config.SPLITS_DIR,
+    results_dir: str | Path | None = None,
+    num_frames: int = 16,
+    target_size: int = 299,
+    device: str = config.DEVICE,
+    min_valid_frames: int = 8,
+    min_test_real_videos: int = MIN_TEST_REAL_VIDEOS_PER_FOLD,
+) -> dict[str, Any]:
+    """Run MTCNN face-count audit on DFDC train_sample_videos, repair null summary metadata, and write phase1_face_stats.json."""
+    raw_records, manifest_summary = build_dfdc_train_sample_manifest(
+        dfdc_root,
+        output_manifest_path=manifest_path,
+    )
+    face_stats = collect_manifest_face_stats(
+        raw_records,
+        num_frames=num_frames,
+        target_size=target_size,
+        device=device,
+        min_valid_frames=min_valid_frames,
+    )
+
+    resolved_results = _resolve_phase1_results_dir(results_dir, splits_dir)
+    face_stats_path = write_phase1_face_stats(
+        face_stats,
+        output_path=resolved_results / "phase1_face_stats.json",
+        extra_metadata={
+            "source": "dfdc_train_sample",
+            "license": "Kaggle DFDC competition rules",
+            "manifest_summary": manifest_summary,
+        },
+    )
+
+    splits_root = Path(splits_dir)
+    summary_path = splits_root / "cv_5fold_summary.json"
+    summary_updated = False
+    revalidated = False
+    if summary_path.is_file():
+        from training.cv_5fold import load_5fold_splits
+
+        folds = load_5fold_splits(
+            splits_root,
+            min_test_real_videos=min_test_real_videos,
+        )
+        validate_min_test_real_videos(folds, min_test_real_videos=min_test_real_videos)
+        revalidated = True
+        summary_payload = json.loads(summary_path.read_text(encoding="utf-8"))
+        meta = dict(summary_payload.get("metadata") or {})
+        compact_preprocess = {k: v for k, v in face_stats.items() if k != "per_video_stats"}
+        meta.update(
+            {
+                "source": "dfdc_train_sample",
+                "manifest_summary": manifest_summary,
+                "preprocess_summary": compact_preprocess,
+                "no_face_video_count": int(face_stats["no_face_video_count"]),
+                "no_face_video_ids": list(face_stats["no_face_video_ids"]),
+                "surviving_real_videos": int(face_stats["surviving_real_videos"]),
+                "surviving_fake_videos": int(face_stats["surviving_fake_videos"]),
+                "min_test_real_videos_revalidated": revalidated,
+                "phase1_face_stats_path": str(face_stats_path),
+                "test_videos_excluded": True,
+            }
+        )
+        summary_payload["metadata"] = meta
+        summary_path.write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+        summary_updated = True
+
+    return {
+        "manifest_summary": manifest_summary,
+        "phase1_face_stats_path": str(face_stats_path),
+        "cv_summary_path": str(summary_path) if summary_updated else None,
+        "cv_summary_updated": summary_updated,
+        "min_test_real_videos_revalidated": revalidated,
+        "no_face_video_count": int(face_stats["no_face_video_count"]),
+        "no_face_video_ids": list(face_stats["no_face_video_ids"]),
+        "surviving_real_videos": int(face_stats["surviving_real_videos"]),
+        "surviving_fake_videos": int(face_stats["surviving_fake_videos"]),
+        "total_multi_face_frames": int(face_stats["total_multi_face_frames"]),
+        "videos_with_multi_face_frames": int(face_stats["videos_with_multi_face_frames"]),
+    }
+
+
 def run_dfdc_phase1_pipeline(
     *,
     dfdc_root: str | Path,
@@ -178,6 +280,7 @@ def run_dfdc_phase1_pipeline(
     cached_manifest_path: str | Path = config.MANIFESTS_DIR / "dfdc_train_sample_cached.csv",
     cache_dir: str | Path | None = None,
     splits_dir: str | Path = config.SPLITS_DIR,
+    results_dir: str | Path | None = None,
     num_frames: int = 16,
     target_size: int = 299,
     device: str = config.DEVICE,
@@ -218,6 +321,17 @@ def run_dfdc_phase1_pipeline(
         f"surviving videos: real={surviving_real}, fake={surviving_fake}"
     )
 
+    resolved_results = _resolve_phase1_results_dir(results_dir, splits_dir)
+    face_stats_path = write_phase1_face_stats(
+        preprocess_summary,
+        output_path=resolved_results / "phase1_face_stats.json",
+        extra_metadata={
+            "source": "dfdc_train_sample",
+            "license": "Kaggle DFDC competition rules",
+            "manifest_summary": manifest_summary,
+        },
+    )
+
     folds = stratified_group_kfold_split(
         frame_records,
         n_splits=n_folds,
@@ -226,6 +340,7 @@ def run_dfdc_phase1_pipeline(
         check_frame_hashes=True,
     )
     validate_min_test_real_videos(folds, min_test_real_videos=min_test_real_videos)
+    compact_preprocess = {k: v for k, v in preprocess_summary.items() if k != "per_video_stats"}
     written_cv = write_5fold_splits(
         folds,
         output_dir=splits_dir,
@@ -235,12 +350,13 @@ def run_dfdc_phase1_pipeline(
         extra_metadata={
             "source": "dfdc_train_sample",
             "manifest_summary": manifest_summary,
-            "preprocess_summary": preprocess_summary,
+            "preprocess_summary": compact_preprocess,
             "no_face_video_count": no_face_count,
             "no_face_video_ids": no_face_ids,
             "surviving_real_videos": surviving_real,
             "surviving_fake_videos": surviving_fake,
             "min_test_real_videos_revalidated": True,
+            "phase1_face_stats_path": str(face_stats_path),
             "cache_dir": str(resolved_cache_dir),
             "test_videos_excluded": True,
         },
@@ -251,6 +367,7 @@ def run_dfdc_phase1_pipeline(
     return {
         "manifest_summary": manifest_summary,
         "preprocess_summary": preprocess_summary,
+        "phase1_face_stats_path": str(face_stats_path),
         "cv_summary_path": written_cv["summary_path"],
         "fold_files": written_cv["fold_files"],
         "folds": fold_reports,
@@ -267,6 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cached-manifest-path", type=Path, default=config.MANIFESTS_DIR / "dfdc_train_sample_cached.csv")
     parser.add_argument("--cache-dir", type=Path, default=None)
     parser.add_argument("--splits-dir", type=Path, default=config.SPLITS_DIR)
+    parser.add_argument("--results-dir", type=Path, default=None)
     parser.add_argument("--num-frames", type=int, default=16)
     parser.add_argument("--target-size", type=int, default=299)
     parser.add_argument("--device", type=str, default=config.DEVICE)
@@ -276,7 +394,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--min-test-real-videos", type=int, default=MIN_TEST_REAL_VIDEOS_PER_FOLD)
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument("--face-stats-only", action="store_true")
     args = parser.parse_args(argv)
+
+    if args.face_stats_only:
+        result = collect_dfdc_phase1_face_stats(
+            dfdc_root=args.dfdc_root,
+            manifest_path=args.manifest_path,
+            splits_dir=args.splits_dir,
+            results_dir=args.results_dir,
+            num_frames=args.num_frames,
+            target_size=args.target_size,
+            device=args.device,
+            min_valid_frames=args.min_valid_frames,
+            min_test_real_videos=args.min_test_real_videos,
+        )
+        print(json.dumps(result, indent=2))
+        return 0
 
     result = run_dfdc_phase1_pipeline(
         dfdc_root=args.dfdc_root,
@@ -284,6 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cached_manifest_path=args.cached_manifest_path,
         cache_dir=args.cache_dir,
         splits_dir=args.splits_dir,
+        results_dir=args.results_dir,
         num_frames=args.num_frames,
         target_size=args.target_size,
         device=args.device,

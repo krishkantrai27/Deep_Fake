@@ -42,6 +42,8 @@ def _contains_synthetic_marker(payload: Any) -> bool:
 
 
 def _load_clean_json(path: Path) -> dict[str, Any] | None:
+    if "archive_synthetic" in path.parts:
+        return None
     if not path.is_file():
         return None
     try:

@@ -1,0 +1,50 @@
+{
+  "timestamp": "2026-12-28T17:14:59.666726+00:00",
+  "strategy": "StratifiedGroupKFold",
+  "n_folds": 5,
+  "seed": 42,
+  "epochs": 6,
+  "min_fold_mean_val_auc": 0.65,
+  "models": {
+    "xception": {
+      "fold_mean_val_auc": 0.9837,
+      "fold_std_val_auc": 0.0106,
+      "fold_test_aucs": [
+        0.9367,
+        0.957,
+        0.9121,
+        0.9946,
+        0.957
+      ],
+      "test_video_auc_mean": 0.9515,
+      "test_video_auc_std": 0.0304,
+      "pooled_test_video_auc": 0.9494,
+      "pooled_test_video_auc_ci_95": [
+        0.924,
+        0.9708
+      ],
+      "combined_predictions_csv": "/kaggle/working/results/predictions/cv_5fold_xception_predictions.csv",
+      "sanity_gate": true
+    },
+    "xception_fft": {
+      "fold_mean_val_auc": 0.9701,
+      "fold_std_val_auc": 0.0325,
+      "fold_test_aucs": [
+        0.9256,
+        0.9752,
+        0.9545,
+        0.9875,
+        0.9151
+      ],
+      "test_video_auc_mean": 0.9516,
+      "test_video_auc_std": 0.0311,
+      "pooled_test_video_auc": 0.9503,
+      "pooled_test_video_auc_ci_95": [
+        0.9218,
+        0.9754
+      ],
+      "combined_predictions_csv": "/kaggle/working/results/predictions/cv_5fold_xception_fft_predictions.csv",
+      "sanity_gate": true
+    }
+  }
+}

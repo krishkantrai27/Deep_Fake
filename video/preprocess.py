@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
@@ -142,8 +143,12 @@ def process_single_video(
         "video_name": video_name,
         "frames_sampled": 0,
         "faces_aligned": 0,
+        "valid_frames_detected": 0,
         "frames_skipped": 0,
         "missed_frame_indices": [],
+        "multi_face_frames": 0,
+        "multi_face_frame_indices": [],
+        "frame_face_counts": {},
         "spectral_maps_cached": 0,
         "cache_hits": 0,
         "video_skipped_resumed": False,
@@ -164,8 +169,12 @@ def process_single_video(
         if cached_meta is not None:
             result["frames_sampled"] = int(cached_meta.get("frames_sampled", len(cached_meta["crop_paths"])))
             result["faces_aligned"] = len(cached_meta["crop_paths"])
+            result["valid_frames_detected"] = int(cached_meta.get("valid_frames", len(cached_meta["crop_paths"])))
             result["frames_skipped"] = int(cached_meta.get("frames_skipped", 0))
             result["missed_frame_indices"] = list(cached_meta.get("missed_frame_indices", []))
+            result["multi_face_frames"] = cached_meta.get("multi_face_frames")
+            result["multi_face_frame_indices"] = list(cached_meta.get("multi_face_frame_indices", []))
+            result["frame_face_counts"] = dict(cached_meta.get("frame_face_counts", {}))
             result["spectral_maps_cached"] = len(cached_meta.get("spectral_paths", []))
             result["cache_hits"] = len(cached_meta["crop_paths"])
             result["video_skipped_resumed"] = True
@@ -196,6 +205,8 @@ def process_single_video(
     cached_spectral: list[Path] = []
     frame_indices: list[int] = []
     missed_indices: list[int] = []
+    multi_face_frame_indices: list[int] = []
+    frame_face_counts: dict[str, int] = {}
     cache_hits = 0
 
     for frame_info in frames:
@@ -218,15 +229,20 @@ def process_single_video(
                 aligned_face.load()
         else:
             image = frame_info["image"]
-            aligned_face, _ = extract_and_align_largest_face(
+            aligned_face, align_meta = extract_and_align_largest_face(
                 image=image,
                 device=device,
                 target_size=target_size,
                 source_info=f"{video_name} (frame {idx})",
             )
             if aligned_face is not None:
+                face_count = int(align_meta.get("face_count", 1))
+                frame_face_counts[str(idx)] = face_count
+                if face_count > 1:
+                    multi_face_frame_indices.append(idx)
                 aligned_face.save(crop_path, format="PNG")
             else:
+                frame_face_counts[str(idx)] = 0
                 logger.warning("No face detected in %s frame %d; skipping frame.", video_name, idx)
                 missed_indices.append(idx)
 
@@ -243,9 +259,16 @@ def process_single_video(
                 )
                 cached_spectral.append(spectral_path)
 
+    multi_face_count: int | None = (
+        len(multi_face_frame_indices) if cache_hits == 0 else None
+    )
     result["faces_aligned"] = len(aligned_crops)
+    result["valid_frames_detected"] = len(aligned_crops)
     result["frames_skipped"] = len(missed_indices)
     result["missed_frame_indices"] = missed_indices
+    result["multi_face_frames"] = multi_face_count
+    result["multi_face_frame_indices"] = multi_face_frame_indices
+    result["frame_face_counts"] = frame_face_counts
     result["spectral_maps_cached"] = len(cached_spectral)
     result["cache_hits"] = cache_hits
     result["frame_indices"] = frame_indices
@@ -273,8 +296,12 @@ def process_single_video(
         marker = {
             "video_id": video_name,
             "frames_sampled": result["frames_sampled"],
+            "valid_frames": len(aligned_crops),
             "frames_skipped": result["frames_skipped"],
             "missed_frame_indices": missed_indices,
+            "multi_face_frames": multi_face_count,
+            "multi_face_frame_indices": multi_face_frame_indices,
+            "frame_face_counts": frame_face_counts,
             "frame_indices": frame_indices,
             "crop_paths": result["crop_paths"],
             "spectral_paths": result["spectral_paths"],
@@ -431,6 +458,7 @@ def preprocess_manifest_cache(
     }
     no_face_video_ids: list[str] = []
     dropped_video_ids: list[str] = []
+    per_video_stats: list[dict[str, Any]] = []
     resumed_videos = 0
     total_frames_skipped = 0
 
@@ -470,10 +498,28 @@ def preprocess_manifest_cache(
         if res["video_skipped_resumed"]:
             resumed_videos += 1
 
-        if int(res["faces_aligned"]) == 0:
+        valid_detected = int(res.get("valid_frames_detected", res["faces_aligned"]))
+        if valid_detected == 0:
             no_face_video_ids.append(vid_id)
 
-        if res["dropped"] or int(res["faces_aligned"]) < min_valid_frames:
+        is_dropped = bool(res["dropped"] or int(res["faces_aligned"]) < min_valid_frames)
+        per_video_stats.append(
+            {
+                "video_id": vid_id,
+                "source_filename": Path(rec.path).name,
+                "label": cls_key,
+                "group_id": rec.effective_group_id(),
+                "frames_sampled": int(res["frames_sampled"]),
+                "valid_frames": valid_detected,
+                "frames_skipped_no_face": int(res["frames_skipped"]),
+                "multi_face_frames": res.get("multi_face_frames"),
+                "multi_face_frame_indices": list(res.get("multi_face_frame_indices", [])),
+                "dropped": is_dropped,
+                "status": str(res["status"]),
+            }
+        )
+
+        if is_dropped:
             class_stats[cls_key]["dropped"] += 1
             dropped_video_ids.append(vid_id)
             continue
@@ -539,6 +585,15 @@ def preprocess_manifest_cache(
     if output_manifest_path is not None:
         write_manifest(frame_records, output_manifest_path)
 
+    multi_counts = [entry["multi_face_frames"] for entry in per_video_stats]
+    all_multi_measured = all(val is not None for val in multi_counts)
+    total_multi_face_frames: int | None = (
+        sum(int(val) for val in multi_counts if val is not None) if all_multi_measured else None
+    )
+    videos_with_multi_face_frames: int | None = (
+        sum(1 for val in multi_counts if val is not None and int(val) > 0) if all_multi_measured else None
+    )
+
     summary: dict[str, Any] = {
         "cache_root": str(cache_base),
         "num_frames_sampled_per_video": num_frames,
@@ -553,10 +608,181 @@ def preprocess_manifest_cache(
         "surviving_real_videos": class_stats["real"]["kept"],
         "surviving_fake_videos": class_stats["fake"]["kept"],
         "total_cached_frames": len(frame_records),
+        "total_multi_face_frames": total_multi_face_frames,
+        "videos_with_multi_face_frames": videos_with_multi_face_frames,
         "per_class": class_stats,
+        "per_video_stats": per_video_stats,
         "output_manifest_path": str(output_manifest_path) if output_manifest_path else None,
     }
     return frame_records, summary
+
+
+def collect_manifest_face_stats(
+    manifest_records: Sequence[ManifestRecord],
+    *,
+    data_root: str | Path | None = None,
+    num_frames: int = 16,
+    target_size: int = 299,
+    device: str = config.DEVICE,
+    min_valid_frames: int = MIN_VALID_FRAMES_DEFAULT,
+) -> dict[str, Any]:
+    """Run MTCNN across manifest videos to record per-video valid and multi-face frame counts without modifying cache."""
+    if not manifest_records:
+        raise ValueError("Manifest contains no video records to inspect.")
+
+    root_base = Path(data_root) if data_root is not None else config.BASE_DIR
+    class_stats: dict[str, dict[str, int]] = {
+        "real": {"total": 0, "kept": 0, "dropped": 0},
+        "fake": {"total": 0, "kept": 0, "dropped": 0},
+    }
+    no_face_video_ids: list[str] = []
+    dropped_video_ids: list[str] = []
+    per_video_stats: list[dict[str, Any]] = []
+    total_frames_skipped = 0
+    total_valid_frames = 0
+
+    for rec in manifest_records:
+        cls_key = "real" if rec.label == 0 else "fake"
+        class_stats[cls_key]["total"] += 1
+
+        raw_vid = (rec.video_id or "").strip()
+        if not raw_vid or "/" in raw_vid or "\\" in raw_vid or ":" in raw_vid:
+            vid_id = derive_safe_video_id(rec.path)
+        else:
+            vid_id = raw_vid
+
+        raw_video_path = Path(rec.path)
+        if not raw_video_path.is_file() and not raw_video_path.is_absolute():
+            candidate = root_base / raw_video_path
+            if candidate.is_file():
+                raw_video_path = candidate
+
+        frames_sampled = 0
+        valid_frames = 0
+        frames_skipped = 0
+        multi_face_indices: list[int] = []
+        status = "success"
+
+        try:
+            frames = sample_uniform_frames(raw_video_path, num_frames=num_frames)
+        except Exception as exc:
+            logger.warning("Error sampling frames from video %s: %s", raw_video_path, exc)
+            frames = []
+            status = "failed"
+
+        frames_sampled = len(frames)
+        if not frames:
+            status = "failed"
+        else:
+            for frame_info in frames:
+                idx = int(frame_info["frame_index"])
+                aligned_face, align_meta = extract_and_align_largest_face(
+                    image=frame_info["image"],
+                    device=device,
+                    target_size=target_size,
+                    source_info=f"{vid_id} (frame {idx})",
+                )
+                if aligned_face is not None:
+                    valid_frames += 1
+                    face_count = int(align_meta.get("face_count", 1))
+                    if face_count > 1:
+                        multi_face_indices.append(idx)
+                else:
+                    frames_skipped += 1
+
+        total_frames_skipped += frames_skipped
+        is_dropped = min_valid_frames > 0 and valid_frames < min_valid_frames
+        if valid_frames == 0:
+            no_face_video_ids.append(vid_id)
+            if status == "success":
+                status = "no_faces_detected"
+        elif is_dropped:
+            status = "dropped_too_few_frames"
+
+        if is_dropped:
+            class_stats[cls_key]["dropped"] += 1
+            dropped_video_ids.append(vid_id)
+        else:
+            class_stats[cls_key]["kept"] += 1
+            total_valid_frames += valid_frames
+
+        per_video_stats.append(
+            {
+                "video_id": vid_id,
+                "source_filename": Path(rec.path).name,
+                "label": cls_key,
+                "group_id": rec.effective_group_id(),
+                "frames_sampled": frames_sampled,
+                "valid_frames": valid_frames,
+                "frames_skipped_no_face": frames_skipped,
+                "multi_face_frames": len(multi_face_indices),
+                "multi_face_frame_indices": multi_face_indices,
+                "dropped": is_dropped,
+                "status": status,
+            }
+        )
+
+    total_multi = sum(int(entry["multi_face_frames"]) for entry in per_video_stats)
+    videos_multi = sum(1 for entry in per_video_stats if int(entry["multi_face_frames"]) > 0)
+
+    return {
+        "num_frames_sampled_per_video": num_frames,
+        "min_valid_frames": min_valid_frames,
+        "total_videos": len(manifest_records),
+        "total_frames_skipped_no_face": total_frames_skipped,
+        "no_face_video_count": len(no_face_video_ids),
+        "no_face_video_ids": no_face_video_ids,
+        "dropped_video_count": len(dropped_video_ids),
+        "dropped_video_ids": dropped_video_ids,
+        "surviving_real_videos": class_stats["real"]["kept"],
+        "surviving_fake_videos": class_stats["fake"]["kept"],
+        "total_cached_frames": total_valid_frames,
+        "total_multi_face_frames": total_multi,
+        "videos_with_multi_face_frames": videos_multi,
+        "per_class": class_stats,
+        "per_video_stats": per_video_stats,
+    }
+
+
+def write_phase1_face_stats(
+    preprocess_summary: dict[str, Any],
+    output_path: str | Path = config.RESULTS_DIR / "phase1_face_stats.json",
+    *,
+    extra_metadata: dict[str, Any] | None = None,
+) -> Path:
+    """Write per-video valid frame and multi-face frame counts to results/phase1_face_stats.json."""
+    per_video = list(preprocess_summary.get("per_video_stats", []))
+    multi_known = [
+        entry.get("multi_face_frames")
+        for entry in per_video
+        if entry.get("multi_face_frames") is not None
+    ]
+    all_measured = bool(per_video) and len(multi_known) == len(per_video)
+
+    payload: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "total_videos": len(per_video),
+        "surviving_real_videos": int(preprocess_summary.get("surviving_real_videos", 0)),
+        "surviving_fake_videos": int(preprocess_summary.get("surviving_fake_videos", 0)),
+        "no_face_video_count": int(preprocess_summary.get("no_face_video_count", 0)),
+        "no_face_video_ids": list(preprocess_summary.get("no_face_video_ids", [])),
+        "dropped_video_count": int(preprocess_summary.get("dropped_video_count", 0)),
+        "dropped_video_ids": list(preprocess_summary.get("dropped_video_ids", [])),
+        "total_frames_skipped_no_face": int(preprocess_summary.get("total_frames_skipped_no_face", 0)),
+        "total_multi_face_frames": sum(int(v) for v in multi_known) if all_measured else None,
+        "videos_with_multi_face_frames": (
+            sum(1 for v in multi_known if int(v) > 0) if all_measured else None
+        ),
+        "multi_face_counts_complete": all_measured,
+        "videos": per_video,
+    }
+    if extra_metadata:
+        payload["metadata"] = dict(extra_metadata)
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return out
 
 
 def main(argv: Sequence[str] | None = None) -> int:
