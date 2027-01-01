@@ -11,6 +11,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import sys
+import time
 from typing import Any, Sequence
 
 import torch
@@ -235,6 +236,7 @@ def train_single_baseline(
     resume: bool = False,
     checkpoint_every_epoch: bool = True,
     fold_index: int | None = None,
+    sequence_sample_mode: str = "uniform_video",
 ) -> dict[str, Any]:
     """Train and evaluate one model under reproducible seed, config, and artifact logging."""
     if grad_accum_steps < 1:
@@ -270,6 +272,7 @@ def train_single_baseline(
             num_workers=workers,
             image_size=image_size,
             data_root=data_root,
+            sample_mode=sequence_sample_mode,
         )
     else:
         loaders = get_dataloaders(
@@ -303,6 +306,7 @@ def train_single_baseline(
     resume_path = Path(weights_dir) / f"{artifact_stem}_resume.pth"
     start_epoch = 1
     resumed_from_epoch: int | None = None
+    accumulated_train_time = 0.0
 
     if resume and resume_path.is_file():
         resume_ckpt = torch.load(resume_path, map_location="cpu")
@@ -319,6 +323,7 @@ def train_single_baseline(
             best_state = resume_ckpt.get("best_state", best_state)
             train_losses = list(resume_ckpt.get("train_losses", []))
             epoch_history = list(resume_ckpt.get("epoch_history", []))
+            accumulated_train_time = float(resume_ckpt.get("accumulated_train_time_seconds", 0.0))
             resumed_from_epoch = int(resume_ckpt.get("epoch", 0))
             start_epoch = resumed_from_epoch + 1
             logger.info("Resumed [%s] seed=%d from epoch %d.", model_name, seed, resumed_from_epoch)
@@ -329,6 +334,7 @@ def train_single_baseline(
 
     if early_stopped_epoch is None:
         for epoch in range(start_epoch, epochs + 1):
+            epoch_t0 = time.perf_counter()
             model.train()
             epoch_loss = 0.0
             batches = 0
@@ -394,8 +400,11 @@ def train_single_baseline(
             else:
                 epochs_without_improvement += 1
 
+            epoch_elapsed = time.perf_counter() - epoch_t0
+            accumulated_train_time += epoch_elapsed
+
             logger.info(
-                "Epoch %d/%d [%s] | train_loss=%.4f | val_loss=%.4f | val_frame_auc=%.4f | val_video_auc=%.4f | lr=%.2e",
+                "Epoch %d/%d [%s] | train_loss=%.4f | val_loss=%.4f | val_frame_auc=%.4f | val_video_auc=%.4f | lr=%.2e | time=%.2fs",
                 epoch,
                 epochs,
                 model_name,
@@ -404,6 +413,7 @@ def train_single_baseline(
                 val_epoch_frame_auc,
                 val_score_auc,
                 current_lr,
+                epoch_elapsed,
             )
             epoch_history.append(
                 {
@@ -413,6 +423,7 @@ def train_single_baseline(
                     "val_frame_auc": round(val_epoch_frame_auc, 4),
                     "val_video_auc": round(val_score_auc, 4),
                     "lr": current_lr,
+                    "epoch_time_seconds": round(epoch_elapsed, 3),
                     "is_best": bool(improved or epoch == 1 and best_epoch == 1),
                 }
             )
@@ -438,6 +449,7 @@ def train_single_baseline(
                         "best_state": best_state,
                         "train_losses": train_losses,
                         "epoch_history": epoch_history,
+                        "accumulated_train_time_seconds": accumulated_train_time,
                     },
                 )
 
@@ -580,6 +592,7 @@ def train_single_baseline(
         "input_channels": spec.input_channels,
         "is_temporal": spec.is_temporal,
         "seq_len": resolved_seq_len if spec.is_temporal else 1,
+        "sequence_sample_mode": sequence_sample_mode if spec.is_temporal else None,
         "image_size": image_size,
         "epochs": epochs,
         "batch_size": batch_size,
@@ -677,6 +690,7 @@ def train_single_baseline(
         "resumed_from_epoch": resumed_from_epoch,
         "best_epoch": best_epoch,
         "early_stopped_epoch": early_stopped_epoch,
+        "train_time_seconds": round(accumulated_train_time, 3),
         "epoch_history": epoch_history,
         "train_losses": train_losses,
         "val_loss": round(float(val_eval.get("loss", 0.0)), 6),
@@ -711,6 +725,7 @@ def train_single_baseline(
                 "git_commit_hash": git_commit_hash,
                 "checkpoint": str(ckpt_path.resolve()),
                 "checkpoint_sha256": ckpt_hash,
+                "train_time_seconds": round(accumulated_train_time, 3),
                 "config": run_config,
                 "test_video_metrics": test_video_metrics,
                 "test_frame_metrics": test_frame_metrics,
@@ -762,6 +777,7 @@ def run_all_baselines(
     resume: bool = False,
     checkpoint_every_epoch: bool = True,
     fold_index: int | None = None,
+    sequence_sample_mode: str = "uniform_video",
 ) -> dict[str, Any]:
     """Train all requested baseline and hybrid models under identical splits, seed, and config."""
     verify_no_identity_leakage(splits)

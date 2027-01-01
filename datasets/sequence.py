@@ -37,6 +37,19 @@ def _resolve_frame_path(path_str: str, data_root: Path) -> Path:
     return data_root / path
 
 
+def select_deterministic_frame_indices(n_items: int, seq_len: int) -> list[int]:
+    """Select seq_len monotonically ordered indices, repeating frames deterministically when n_items < seq_len."""
+    if n_items <= 0:
+        raise ValueError(f"n_items must be positive, got {n_items}")
+    if seq_len <= 1:
+        return [0]
+    if n_items == 1:
+        return [0] * seq_len
+    if n_items == seq_len:
+        return list(range(seq_len))
+    return [int(round(i * (n_items - 1) / (seq_len - 1))) for i in range(seq_len)]
+
+
 class SequenceDataset(Dataset):
     """Dataset returning sequences of T 4-channel frames grouped strictly by video."""
 
@@ -50,13 +63,17 @@ class SequenceDataset(Dataset):
         is_train: bool = False,
         image_size: int = config.IMAGE_SIZE,
         pil_perturbation: Any = None,
+        sample_mode: str = "chunked",
     ) -> None:
+        if sample_mode not in {"chunked", "uniform_video"}:
+            raise ValueError(f"Unsupported sample_mode={sample_mode!r}; expected 'chunked' or 'uniform_video'")
         self.seq_len = seq_len
         self.data_root = Path(data_root) if data_root else config.BASE_DIR
         self.custom_transform = transform
         self.is_train = is_train
         self.image_size = image_size
         self.pil_perturbation = pil_perturbation
+        self.sample_mode = sample_mode
         if transform is None:
             self.pil_transform = (
                 get_train_pil_transforms(image_size=image_size)
@@ -80,11 +97,16 @@ class SequenceDataset(Dataset):
                 grouped[group_key],
                 key=lambda r: (self._get_frame_index(r), self._get_path(r)),
             )
-            for start in range(0, max(1, len(items)), seq_len):
-                window = items[start : start + seq_len]
-                while len(window) < seq_len:
-                    window = window + [window[-1]]
-                self.windows.append(window[:seq_len])
+            if sample_mode == "uniform_video":
+                idxs = select_deterministic_frame_indices(len(items), seq_len)
+                self.windows.append([items[i] for i in idxs])
+            else:
+                for start in range(0, max(1, len(items)), seq_len):
+                    window = items[start : start + seq_len]
+                    if len(window) < seq_len:
+                        idxs = select_deterministic_frame_indices(len(window), seq_len)
+                        window = [window[i] for i in idxs]
+                    self.windows.append(window[:seq_len])
 
     @staticmethod
     def _get_label(record: ManifestRecord | Mapping[str, Any]) -> int:
@@ -170,7 +192,7 @@ class SequenceDataset(Dataset):
             and self.pil_perturbation is None
             and spectral_path_str
         ):
-            spec_file = Path(spectral_path_str)
+            spec_file = _resolve_frame_path(spectral_path_str, self.data_root)
             if spec_file.is_file():
                 loaded = np.load(spec_file)
                 if loaded.shape == (h, w):
@@ -216,6 +238,7 @@ def get_sequence_dataloaders(
     num_workers: int = 0,
     image_size: int = config.IMAGE_SIZE,
     data_root: str | Path | None = None,
+    sample_mode: str = "chunked",
 ) -> dict[str, DataLoader]:
     """Create train/val/test sequence DataLoaders."""
     loaders: dict[str, DataLoader] = {}
@@ -228,6 +251,7 @@ def get_sequence_dataloaders(
             transform=None,
             is_train=True,
             image_size=image_size,
+            sample_mode=sample_mode,
         )
         if len(ds) > 0:
             loaders["train"] = DataLoader(
@@ -247,6 +271,7 @@ def get_sequence_dataloaders(
                 transform=None,
                 is_train=False,
                 image_size=image_size,
+                sample_mode=sample_mode,
             )
             if len(ds) > 0:
                 loaders[split_name] = DataLoader(
@@ -263,4 +288,5 @@ def get_sequence_dataloaders(
 __all__ = [
     "SequenceDataset",
     "get_sequence_dataloaders",
+    "select_deterministic_frame_indices",
 ]

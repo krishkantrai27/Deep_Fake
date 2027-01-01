@@ -34,6 +34,8 @@ from training.train_baselines import SanityGateError, train_single_baseline
 logger = logging.getLogger(__name__)
 
 DEFAULT_CV_MODELS: tuple[str, ...] = ("xception", "xception_fft")
+GROUP_C_CV_MODELS: tuple[str, ...] = ("resnet50", "efficientnet_b0_fft", "hybrid")
+DEFAULT_HYBRID_SEQ_LEN = 8
 MIN_FOLD_MEAN_VAL_AUC_DEFAULT = 0.65
 
 
@@ -59,6 +61,7 @@ def _try_load_completed_fold(
     expected_model: str,
     expected_seed: int,
     expected_epochs: int,
+    expected_seq_len: int | None = None,
 ) -> dict[str, Any] | None:
     if not fold_json_path.is_file():
         return None
@@ -74,6 +77,9 @@ def _try_load_completed_fold(
         return None
     if int(cfg.get("epochs", -1)) != int(expected_epochs):
         return None
+    if expected_seq_len is not None and bool(cfg.get("is_temporal", False)):
+        if int(cfg.get("seq_len", -1)) != int(expected_seq_len):
+            return None
 
     ckpt_path = Path(str(payload.get("checkpoint", "")))
     if not ckpt_path.is_file():
@@ -122,12 +128,13 @@ def _diagnose_failed_cv_fold(
     device: str,
     data_root: str | Path | None,
     results_dir: Path,
+    sequence_sample_mode: str = "uniform_video",
 ) -> dict[str, Any]:
     spec = get_model_spec(model_name)
     torch_device = torch.device(
         device if (device == "cpu" or torch.cuda.is_available()) else "cpu"
     )
-    resolved_seq_len = seq_len if seq_len is not None else default_sequence_length(torch_device)
+    resolved_seq_len = seq_len if seq_len is not None else DEFAULT_HYBRID_SEQ_LEN
     if spec.is_temporal:
         loaders = get_sequence_dataloaders(
             fold_splits,
@@ -136,6 +143,7 @@ def _diagnose_failed_cv_fold(
             num_workers=0,
             image_size=image_size,
             data_root=data_root,
+            sample_mode=sequence_sample_mode,
         )
     else:
         loaders = get_dataloaders(
@@ -248,10 +256,28 @@ def run_5fold_cv(
     min_fold_mean_val_auc: float = MIN_FOLD_MEAN_VAL_AUC_DEFAULT,
     n_bootstrap: int = 1000,
     min_test_real_videos: int = MIN_TEST_REAL_VIDEOS_PER_FOLD,
+    selected_folds: Sequence[int] | None = None,
+    sequence_sample_mode: str = "uniform_video",
 ) -> dict[str, Any]:
     """Train and evaluate a model across 5 StratifiedGroupKFold splits using class-weighted BCE."""
     verify_fold_zero_group_overlap(folds)
     validate_min_test_real_videos(folds, min_test_real_videos=min_test_real_videos)
+
+    spec = get_model_spec(model_name)
+    resolved_seq_len = (
+        int(seq_len)
+        if seq_len is not None
+        else (DEFAULT_HYBRID_SEQ_LEN if spec.is_temporal else None)
+    )
+
+    if selected_folds is not None:
+        fold_targets = sorted({int(f) for f in selected_folds})
+        for f in fold_targets:
+            if f < 0 or f >= len(folds):
+                raise ValueError(f"Requested fold {f} out of range [0, {len(folds) - 1}]")
+    else:
+        fold_targets = list(range(len(folds)))
+    is_partial_run = len(fold_targets) < len(folds)
 
     r_dir = resolve_kaggle_output_dir("results", results_dir)
     w_dir = resolve_kaggle_output_dir("weights", weights_dir)
@@ -265,7 +291,8 @@ def run_5fold_cv(
     pooled_frame_rows: list[dict[str, Any]] = []
     per_fold_surviving_counts: list[dict[str, int]] = []
 
-    for fold_idx, fold_splits in enumerate(folds):
+    for fold_idx in fold_targets:
+        fold_splits = folds[fold_idx]
         test_counts = count_videos_and_frames(fold_splits.get("test", []))
         per_fold_surviving_counts.append(
             {
@@ -283,6 +310,7 @@ def run_5fold_cv(
                 expected_model=model_name,
                 expected_seed=seed,
                 expected_epochs=epochs,
+                expected_seq_len=resolved_seq_len,
             )
             if resume
             else None
@@ -301,7 +329,7 @@ def run_5fold_cv(
                 seed=seed,
                 device=device,
                 image_size=image_size,
-                seq_len=seq_len,
+                seq_len=resolved_seq_len,
                 pretrained=pretrained,
                 workers=workers,
                 data_root=data_root,
@@ -316,6 +344,7 @@ def run_5fold_cv(
                 resume=resume,
                 checkpoint_every_epoch=True,
                 fold_index=fold_idx,
+                sequence_sample_mode=sequence_sample_mode,
             )
         fold_runs.append(payload)
 
@@ -338,6 +367,34 @@ def run_5fold_cv(
                         "score": float(row["score"]),
                     }
                 )
+
+    if is_partial_run:
+        fold_train_times = [
+            float(run["train_time_seconds"])
+            for run in fold_runs
+            if run.get("train_time_seconds") is not None
+        ]
+        return {
+            "model_name": model_name,
+            "partial_run": True,
+            "selected_folds": fold_targets,
+            "seed": seed,
+            "epochs": epochs,
+            "seq_len": resolved_seq_len if spec.is_temporal else 1,
+            "sequence_sample_mode": sequence_sample_mode if spec.is_temporal else None,
+            "total_train_time_seconds": round(sum(fold_train_times), 3) if fold_train_times else None,
+            "folds": [
+                {
+                    "fold": fold_idx,
+                    "train_time_seconds": run.get("train_time_seconds"),
+                    "checkpoint": run["checkpoint"],
+                    "val_video_metrics": run.get("val_video_metrics", {}),
+                    "test_video_metrics": run["test_video_metrics"],
+                    "metrics": _extract_fold_metrics_summary(run),
+                }
+                for fold_idx, run in zip(fold_targets, fold_runs)
+            ],
+        }
 
     combined_frame_csv = save_frame_predictions_csv(
         pooled_frame_rows,
@@ -382,12 +439,18 @@ def run_5fold_cv(
             lr=lr,
             weight_decay=weight_decay,
             image_size=image_size,
-            seq_len=seq_len,
+            seq_len=resolved_seq_len,
             device=device,
             data_root=data_root,
             results_dir=r_dir,
+            sequence_sample_mode=sequence_sample_mode,
         )
 
+    fold_train_times = [
+        float(run["train_time_seconds"])
+        for run in fold_runs
+        if run.get("train_time_seconds") is not None
+    ]
     out_payload = {
         "model_name": model_name,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -395,10 +458,14 @@ def run_5fold_cv(
         "n_folds": len(folds),
         "seed": seed,
         "epochs": epochs,
+        "seq_len": resolved_seq_len if spec.is_temporal else 1,
+        "sequence_sample_mode": sequence_sample_mode if spec.is_temporal else None,
         "std_ddof": 1,
         "min_test_real_videos": min_test_real_videos,
         "surviving_fold_counts": per_fold_surviving_counts,
         "combined_predictions_csv": str(combined_frame_csv),
+        "total_train_time_seconds": round(sum(fold_train_times), 3) if fold_train_times else None,
+        "mean_fold_train_time_seconds": round(statistics.mean(fold_train_times), 3) if fold_train_times else None,
         "video_summary": video_summary,
         "fold_val_aucs": fold_val_aucs,
         "fold_mean_val_auc": fold_mean_val_auc,
@@ -417,6 +484,7 @@ def run_5fold_cv(
             {
                 "fold": idx,
                 "pos_weight": run["config"]["pos_weight"],
+                "train_time_seconds": run.get("train_time_seconds"),
                 "checkpoint": run["checkpoint"],
                 "checkpoint_sha256": run["checkpoint_sha256"],
                 "predictions_csv": run["predictions_csv"],
@@ -543,6 +611,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--patience", type=int, default=4)
     parser.add_argument("--device", type=str, default=config.DEVICE)
     parser.add_argument("--image-size", type=int, default=config.IMAGE_SIZE)
+    parser.add_argument("--seq-len", type=int, default=None)
+    parser.add_argument("--sequence-sample-mode", type=str, default="uniform_video", choices=["uniform_video", "chunked"])
+    parser.add_argument("--folds", nargs="+", type=int, default=None)
+    parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--no-pretrained", action="store_true")
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--no-resume", action="store_true")
@@ -579,7 +651,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 patience=args.patience,
                 device=args.device,
                 image_size=args.image_size,
+                seq_len=args.seq_len,
                 pretrained=not args.no_pretrained,
+                workers=args.workers,
                 data_root=args.data_root,
                 weights_dir=args.weights_dir,
                 results_dir=args.results_dir,
@@ -589,6 +663,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 min_fold_mean_val_auc=args.min_fold_mean_val_auc,
                 n_bootstrap=args.n_bootstrap,
                 min_test_real_videos=args.min_test_real_videos,
+                selected_folds=args.folds,
+                sequence_sample_mode=args.sequence_sample_mode,
             )
         else:
             payload = run_phase2_dfdc_baselines(
@@ -602,7 +678,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 patience=args.patience,
                 device=args.device,
                 image_size=args.image_size,
+                seq_len=args.seq_len,
                 pretrained=not args.no_pretrained,
+                workers=args.workers,
                 data_root=args.data_root,
                 weights_dir=args.weights_dir,
                 results_dir=args.results_dir,
